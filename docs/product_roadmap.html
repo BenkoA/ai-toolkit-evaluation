@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Product Roadmap: The Production Agent Testing Kit</title>
+<style>
+  :root {
+    --primary: #2563eb;
+    --primary-dark: #1d4ed8;
+    --primary-light: #eff6ff;
+    --slate-900: #0f172a;
+    --slate-800: #1e293b;
+    --slate-700: #334155;
+    --slate-600: #475569;
+    --slate-500: #64748b;
+    --slate-200: #e2e8f0;
+    --slate-100: #f1f5f9;
+    --slate-50: #f8fafc;
+    --emerald-600: #059669;
+    --emerald-50: #ecfdf5;
+    --amber-600: #d97706;
+    --amber-50: #fffbeb;
+    --radius: 8px;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: var(--slate-800);
+    background-color: #ffffff;
+    line-height: 1.6;
+    margin: 0;
+    padding: 0;
+  }
+
+  .container {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 40px 24px 80px 24px;
+  }
+
+  /* Header Section */
+  header {
+    border-bottom: 2px solid var(--slate-200);
+    padding-bottom: 30px;
+    margin-bottom: 40px;
+  }
+
+  .badge {
+    display: inline-block;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    background-color: var(--primary-light);
+    color: var(--primary);
+    border-radius: 9999px;
+    margin-bottom: 16px;
+  }
+
+  h1 {
+    font-size: 32px;
+    font-weight: 800;
+    color: var(--slate-900);
+    margin: 0 0 12px 0;
+    line-height: 1.25;
+  }
+
+  .tagline {
+    font-size: 18px;
+    color: var(--slate-600);
+    margin: 0 0 24px 0;
+    font-weight: 400;
+  }
+
+  .meta-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 16px;
+    background: var(--slate-50);
+    border: 1px solid var(--slate-200);
+    padding: 16px 20px;
+    border-radius: var(--radius);
+    font-size: 13.5px;
+  }
+
+  .meta-grid strong {
+    color: var(--slate-900);
+    display: block;
+    margin-bottom: 2px;
+  }
+
+  /* Section Styling */
+  h2 {
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--slate-900);
+    margin-top: 48px;
+    margin-bottom: 20px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  h2::before {
+    content: "";
+    display: inline-block;
+    width: 4px;
+    height: 22px;
+    background: var(--primary);
+    border-radius: 2px;
+  }
+
+  h3 {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--slate-800);
+    margin-top: 24px;
+    margin-bottom: 10px;
+  }
+
+  p {
+    margin: 0 0 16px 0;
+    font-size: 15px;
+    color: var(--slate-700);
+  }
+
+  /* Cards Grid */
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 20px;
+    margin: 20px 0;
+  }
+
+  .card {
+    background: #ffffff;
+    border: 1px solid var(--slate-200);
+    border-radius: var(--radius);
+    padding: 24px;
+    position: relative;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+  }
+
+  .card.featured {
+    border: 2px solid var(--primary);
+    background: #ffffff;
+  }
+
+  .featured-tag {
+    position: absolute;
+    top: -12px;
+    right: 20px;
+    background: var(--primary);
+    color: white;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 10px;
+    border-radius: 9999px;
+    text-transform: uppercase;
+  }
+
+  .card-header {
+    margin-bottom: 16px;
+  }
+
+  .price {
+    font-size: 28px;
+    font-weight: 800;
+    color: var(--slate-900);
+  }
+
+  .price-sub {
+    font-size: 13px;
+    color: var(--slate-500);
+  }
+
+  ul.check-list {
+    list-style: none;
+    padding-left: 0;
+    margin: 16px 0;
+  }
+
+  ul.check-list li {
+    font-size: 14px;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    color: var(--slate-700);
+  }
+
+  ul.check-list li::before {
+    content: "✓";
+    color: var(--emerald-600);
+    font-weight: 800;
+  }
+
+  /* Table */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 24px 0;
+    font-size: 14px;
+  }
+
+  th, td {
+    padding: 12px 14px;
+    text-align: left;
+    border: 1px solid var(--slate-200);
+  }
+
+  th {
+    background: var(--slate-50);
+    font-weight: 700;
+    color: var(--slate-900);
+  }
+
+  tr:nth-child(even) td {
+    background: #fafbfc;
+  }
+
+  /* Timeline */
+  .timeline {
+    position: relative;
+    margin: 30px 0;
+    padding-left: 28px;
+    border-left: 2px solid var(--slate-200);
+  }
+
+  .timeline-item {
+    position: relative;
+    margin-bottom: 32px;
+  }
+
+  .timeline-item:last-child {
+    margin-bottom: 0;
+  }
+
+  .timeline-dot {
+    position: absolute;
+    left: -35px;
+    top: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--primary);
+    border: 3px solid #ffffff;
+    box-shadow: 0 0 0 2px var(--slate-200);
+  }
+
+  .timeline-title {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--slate-900);
+    margin-bottom: 6px;
+  }
+
+  .timeline-hours {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--slate-100);
+    color: var(--slate-600);
+    padding: 2px 8px;
+    border-radius: 4px;
+    margin-left: 8px;
+  }
+
+  /* Callout */
+  .callout {
+    background: var(--primary-light);
+    border-left: 4px solid var(--primary);
+    padding: 16px 20px;
+    border-radius: 0 var(--radius) var(--radius) 0;
+    margin: 24px 0;
+  }
+
+  .callout strong {
+    color: var(--primary-dark);
+  }
+
+  code {
+    background: var(--slate-100);
+    padding: 2px 5px;
+    border-radius: 4px;
+    font-size: 13px;
+    font-family: ui-monospace, Menlo, Monaco, Consolas, monospace;
+    color: #be185d;
+  }
+
+  footer {
+    margin-top: 60px;
+    padding-top: 24px;
+    border-top: 1px solid var(--slate-200);
+    font-size: 13px;
+    color: var(--slate-500);
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<div class="container">
+
+  <!-- HEADER -->
+  <header>
+    <div class="badge">Strategic Execution Blueprint</div>
+    <h1>The Production Agent Testing Kit</h1>
+    <p class="tagline">A Practitioner’s Playbook & TypeScript Eval Harness for Non-Deterministic, Multi-Step Systems</p>
+    
+    <div class="meta-grid">
+      <div>
+        <strong>Target Launch:</strong> 4-Week Milestone Cycle
+      </div>
+      <div>
+        <strong>Distribution:</strong> Gumroad + Developer Communities
+      </div>
+      <div>
+        <strong>Pricing Model:</strong> 3-Tier Ladder ($39 – $149)
+      </div>
+      <div>
+        <strong>Core Audience:</strong> Full-Stack & AI Engineers shipping production agents
+      </div>
+    </div>
+  </header>
+
+  <!-- 1. POSITIONING & VALUE PROPOSITION -->
+  <section>
+    <h2>1. Positioning & Core Hook</h2>
+    <div class="callout">
+      <strong>The One-Sentence Hook:</strong><br>
+      <em>"Stop testing AI agents like static chatbots. Catch silent tool failures, verify multi-step execution trajectories, and turn production bugs into automated CI regression tests in one click."</em>
+    </div>
+    <p>
+      Most existing evaluation content covers high-level prompting theory or static benchmark tooling (Promptfoo, DeepEval). When teams deploy real-world agents with external tool calls (RAG, database writes, payment APIs), they encounter failure modes that static text assertions fail to detect:
+    </p>
+    <ul>
+      <li><strong>"Right Answer, Wrong Path":</strong> An agent reaches the correct final text via an unintended, fragile tool loop.</li>
+      <li><strong>Silent Tool Swallowing:</strong> A backend API errors out, but the LLM hallucinates fake data and reports success.</li>
+      <li><strong>Non-Idempotent Retries:</strong> An external tool times out, causing the agent to execute duplicate charges or duplicate emails.</li>
+    </ul>
+  </section>
+
+  <!-- 2. PRODUCT PACKAGING & PRICING TIERS -->
+  <section>
+    <h2>2. Pricing & Packaging Architecture</h2>
+    <p>A value-based 3-tier pricing ladder built for developer impulse purchase and enterprise expense accounts:</p>
+
+    <div class="grid-3">
+      <!-- Tier 1 -->
+      <div class="card">
+        <div class="card-header">
+          <h3 style="margin-top:0;">Tier 1: The Playbook</h3>
+          <div class="price">$39 <span class="price-sub">launch / $49 reg</span></div>
+        </div>
+        <p style="font-size:13px; color:var(--slate-600);">For solo builders wanting the core methodology and statistical framework.</p>
+        <ul class="check-list">
+          <li>50-Page Practitioner PDF Playbook</li>
+          <li>Statistical Confidence Calculator (HTML & Sheets)</li>
+          <li>Pre-Release Quality Gate Checklist</li>
+          <li>Silent Failure Audit Matrix</li>
+          <li>Adversarial Red-Teaming Rubric</li>
+        </ul>
+      </div>
+
+      <!-- Tier 2 -->
+      <div class="card featured">
+        <div class="featured-tag">Most Popular</div>
+        <div class="card-header">
+          <h3 style="margin-top:0;">Tier 2: The Complete Starter Kit</h3>
+          <div class="price">$79 <span class="price-sub">launch / $99 reg</span></div>
+        </div>
+        <p style="font-size:13px; color:var(--slate-600);">For active developers who want plug-and-play code they can drop into CI today.</p>
+        <ul class="check-list">
+          <li><strong>Everything in Tier 1</strong></li>
+          <li>TypeScript Trajectory Eval Harness (Vitest/Jest)</li>
+          <li>Tool Mocking & Multi-Step Trace Assertion Engine</li>
+          <li>1-Click "Failure-to-Test" Ingestion Middleware</li>
+          <li>CI/CD GitHub Actions Recipes (Fast PR vs. Nightly)</li>
+          <li>Ready-Made Library of 40+ Test Cases</li>
+        </ul>
+      </div>
+
+      <!-- Tier 3 -->
+      <div class="card">
+        <div class="card-header">
+          <h3 style="margin-top:0;">Tier 3: Team / Commercial Bundle</h3>
+          <div class="price">$129 <span class="price-sub">launch / $149 reg</span></div>
+        </div>
+        <p style="font-size:13px; color:var(--slate-600);">For teams bridging developers with non-technical product managers and QA.</p>
+        <ul class="check-list">
+          <li><strong>Everything in Tier 1 & 2</strong></li>
+          <li>Commercial Multi-Seat License</li>
+          <li>PM/QA Collaborative Test Curation Template (CSV/Sheets → TS)</li>
+          <li>Video Walkthrough (45 min): Debugging an Agent Crash</li>
+          <li>Priority Q&A Support via Discord/Email</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. HOW THE 3 PILLARS SUPERCHARGE THE KIT -->
+  <section>
+    <h2>3. The Three Unfair Advantage Pillars</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 25%;">Pillar</th>
+          <th style="width: 45%;">Implementation in Starter Kit & Playbook</th>
+          <th style="width: 30%;">Why Developers Buy</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. Trajectory Testing > Text Evals</strong></td>
+          <td>
+            <strong>In Code:</strong> Custom TypeScript matchers:
+            <br><code>expect(trace).toHaveFollowedTrajectory(['search', 'validate', 'commit'])</code>
+            <br><strong>In Book:</strong> Chapter 4 on testing decision graphs, tool schemas, and loop bounds.
+          </td>
+          <td>Replaces clumsy prompt runners with native multi-step state graph assertions.</td>
+        </tr>
+        <tr>
+          <td><strong>2. One-Click Failure Ingestion</strong></td>
+          <td>
+            <strong>In Code:</strong> 15-line drop-in middleware:
+            <br><code>captureAgentFailure(error, trace)</code> outputs ready-to-commit JSON test cases.
+            <br><strong>In Book:</strong> Chapter 6 on the "Failure-to-Test" production flywheel.
+          </td>
+          <td>Solves the #1 headache: test dataset rot and the pain of manual test generation.</td>
+        </tr>
+        <tr>
+          <td><strong>3. Collaborative Curation</strong></td>
+          <td>
+            <strong>In Code:</strong> Parser converting Markdown/Google Sheet test rows directly into Vitest suites.
+            <br><strong>In Book:</strong> Chapter 7 on bridging developers and domain experts.
+          </td>
+          <td>Enables PMs and QA to add edge cases without touching code or Git pipelines.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 4. 4-WEEK ROADMAP TIMELINE -->
+  <section>
+    <h2>4. The 4-Week Execution Schedule</h2>
+    <div class="timeline">
+      
+      <!-- Week 1 -->
+      <div class="timeline-item">
+        <div class="timeline-dot"></div>
+        <div class="timeline-title">Week 1: Validate, Position & Lead Magnet <span class="timeline-hours">8–10 Hours</span></div>
+        <p>Conduct customer discovery, build the free audience magnet, and prime the community.</p>
+        <ul class="check-list">
+          <li>Interview 5–8 developers on Reddit (<code>r/LocalLLaMA</code>, <code>r/LangChain</code>) & LinkedIn.</li>
+          <li>Capture verbatim language on silent failures, retry loops, and prompt regression.</li>
+          <li>Build the 1-Page Free Lead Magnet: <em>"The 10-Point Production Agent Pre-Flight Checklist"</em>.</li>
+          <li>Publish first viral post: <em>"Why running an AI agent test once is mathematically meaningless."</em></li>
+        </ul>
+      </div>
+
+      <!-- Week 2 -->
+      <div class="timeline-item">
+        <div class="timeline-dot"></div>
+        <div class="timeline-title">Week 2: TypeScript Harness MVP & Anchor Chapters <span class="timeline-hours">10–12 Hours</span></div>
+        <p>Build the core technical engine and write the high-impact methodology chapters.</p>
+        <ul class="check-list">
+          <li>Code the TS harness (Vitest setup + Zod schema validation + trajectory matcher).</li>
+          <li>Implement the Wilson score interval calculator in pure TypeScript.</li>
+          <li>Draft Chapter 3: <em>"The Statistics of Non-Determinism: How Many Runs Do You Need?"</em></li>
+          <li>Draft Chapter 4: <em>"Trajectory Testing: Verifying the Graph, Not Just Text."</em></li>
+        </ul>
+      </div>
+
+      <!-- Week 3 -->
+      <div class="timeline-item">
+        <div class="timeline-dot"></div>
+        <div class="timeline-title">Week 3: Complete Playbook & Companion Tools <span class="timeline-hours">10–12 Hours</span></div>
+        <p>Finalize the remaining chapters, failure ingestion recipe, and CI workflows.</p>
+        <ul class="check-list">
+          <li>Draft remaining chapters (Failure modes, CI/CD gating, Curation, Monitoring).</li>
+          <li>Build the 1-Click Failure Ingestion middleware snippet.</li>
+          <li>Create pre-configured GitHub Actions template (<code>.github/workflows/agent-evals.yml</code>).</li>
+          <li>Build the interactive HTML Statistical Confidence Calculator.</li>
+        </ul>
+      </div>
+
+      <!-- Week 4 -->
+      <div class="timeline-item">
+        <div class="timeline-dot"></div>
+        <div class="timeline-title">Week 4: Polish, Package & Launch <span class="timeline-hours">8–10 Hours</span></div>
+        <p>Beta reader feedback, Gumroad store release, and community distribution.</p>
+        <ul class="check-list">
+          <li>Send beta draft to 3 engineers from Week 1 to secure early social proof/quotes.</li>
+          <li>Compile publication-quality Playbook PDF and clean GitHub/ZIP repository for the code.</li>
+          <li>Set up Gumroad landing page with early-bird discount codes.</li>
+          <li>Launch broadcast to lead magnet email list and post technical case studies to Reddit/Hacker News.</li>
+        </ul>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 5. LEAD MAGNET STRATEGY -->
+  <section>
+    <h2>5. The Lead Magnet: "The Trojan Horse"</h2>
+    <div style="background: var(--slate-50); border: 1px solid var(--slate-200); border-radius: var(--radius); padding: 20px;">
+      <h3 style="margin-top:0;">Asset: The 10-Point Production Agent Pre-Flight Checklist (1-Page PDF)</h3>
+      <p style="font-size: 14px; margin-bottom: 12px;">Key safety checks every engineering lead must answer before shipping:</p>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 13.5px;">
+        <div>1. <strong>Idempotency Guard:</strong> Are write tools safe from multi-retries?</div>
+        <div>2. <strong>Trajectory Bounds:</strong> Is there a ceiling on max tool steps?</div>
+        <div>3. <strong>Silent Failure Check:</strong> Does the agent lie when an API returns 500?</div>
+        <div>4. <strong>Sample Size Rule:</strong> Are tests run $N \ge 3$ times with seed shifts?</div>
+        <div>5. <strong>Schema Contracts:</strong> Are arguments validated with Zod/Pydantic?</div>
+        <div>6. <strong>Anchor Non-Regression:</strong> Are sacred business cases protected?</div>
+      </div>
+      <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--slate-200); font-size: 13px; color: var(--slate-600);">
+        <strong>Bottom CTA:</strong> <em>"Want the complete TypeScript test harness and CI recipes to automate these 10 checks? Get the Production Agent Testing Kit [Gumroad Link]."</em>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. LONG-TERM EXPANSION -->
+  <section>
+    <h2>6. Long-Term Upsell Path</h2>
+    <div class="grid-3">
+      <div class="card">
+        <h3 style="margin-top:0;">Step 1: Digital Kit</h3>
+        <p style="font-size:13.5px;">$39 – $149 Gumroad sales generate immediate cash flow, validation, and an email list of verified practitioners.</p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Step 2: Team Workshops</h3>
+        <p style="font-size:13.5px;">Offer 2-hour live implementation workshops to engineering teams at $1,500 – $3,500 per session.</p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Step 3: SaaS Platform</h3>
+        <p style="font-size:13.5px;">Turn the "Failure-to-Test" flywheel into a hosted SaaS widget capturing production errors directly into automated GitHub PRs.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    The Production Agent Testing Kit • Product Roadmap & Execution Blueprint • 2026
+  </footer>
+
+</div>
+
+</body>
+</html>
