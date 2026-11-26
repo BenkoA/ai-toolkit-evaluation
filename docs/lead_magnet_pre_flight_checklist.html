@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>The 10-Point Production Agent Pre-Flight Checklist</title>
+<style>
+  @page {
+    size: A4 portrait;
+    margin: 10mm 12mm 10mm 12mm;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #0f172a;
+    background-color: #ffffff;
+    line-height: 1.35;
+    font-size: 8.5pt;
+    margin: 0;
+    padding: 0;
+  }
+
+  .header {
+    border-bottom: 2px solid #2563eb;
+    padding-bottom: 8px;
+    margin-bottom: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+  }
+
+  .title-area h1 {
+    font-size: 16pt;
+    font-weight: 800;
+    color: #0f172a;
+    margin: 0 0 4px 0;
+    letter-spacing: -0.3px;
+  }
+
+  .title-area p {
+    font-size: 8.5pt;
+    color: #475569;
+    margin: 0;
+  }
+
+  .badge {
+    background: #eff6ff;
+    color: #2563eb;
+    border: 1px solid #bfdbfe;
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-size: 7.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .category {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 8px 10px;
+  }
+
+  .category-title {
+    font-size: 9pt;
+    font-weight: 750;
+    color: #1e3a8a;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .category-title::before {
+    content: "";
+    display: inline-block;
+    width: 3px;
+    height: 11px;
+    background: #2563eb;
+    border-radius: 2px;
+  }
+
+  .check-item {
+    margin-bottom: 6px;
+    padding-bottom: 6px;
+    border-bottom: 1px dashed #cbd5e1;
+    display: flex;
+    gap: 8px;
+  }
+
+  .check-item:last-child {
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom: none;
+  }
+
+  .box {
+    width: 12px;
+    height: 12px;
+    border: 1.5px solid #64748b;
+    border-radius: 2px;
+    flex-shrink: 0;
+    margin-top: 1.5px;
+  }
+
+  .check-text {
+    flex-grow: 1;
+  }
+
+  .check-title {
+    font-weight: 700;
+    color: #0f172a;
+    font-size: 8.5pt;
+    margin-bottom: 1px;
+  }
+
+  .check-desc {
+    color: #475569;
+    font-size: 7.8pt;
+    line-height: 1.25;
+  }
+
+  .danger-callout {
+    background: #fffbeb;
+    border-left: 3px solid #f59e0b;
+    padding: 6px 10px;
+    margin: 10px 0;
+    font-size: 8pt;
+    color: #92400e;
+    border-radius: 0 4px 4px 0;
+  }
+
+  .footer-cta {
+    background: #0f172a;
+    color: #f8fafc;
+    padding: 8px 12px;
+    border-radius: 6px;
+    margin-top: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .cta-title {
+    font-weight: 750;
+    font-size: 9pt;
+    color: #ffffff;
+  }
+
+  .cta-desc {
+    font-size: 7.5pt;
+    color: #94a3b8;
+  }
+
+  .cta-tag {
+    background: #2563eb;
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 7.5pt;
+    padding: 4px 10px;
+    border-radius: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    white-space: nowrap;
+  }
+
+  code {
+    font-family: ui-monospace, Menlo, Monaco, Consolas, monospace;
+    font-size: 7.5pt;
+    background: #e2e8f0;
+    padding: 0 3px;
+    border-radius: 2px;
+    color: #0f172a;
+  }
+</style>
+</head>
+<body>
+
+  <div class="header">
+    <div class="title-area">
+      <span class="badge">Production Readiness Gate</span>
+      <h1>The 10-Point AI Agent Pre-Flight Checklist</h1>
+      <p>A practitioner’s safety and evaluation audit before granting agents live API & database access.</p>
+    </div>
+    <div style="text-align: right; font-size: 7.5pt; color: #64748b;">
+      Version 1.0 • Field-Tested Standards<br>
+      <strong>Fail any blocker = DO NOT SHIP</strong>
+    </div>
+  </div>
+
+  <div class="grid">
+
+    <!-- Pillar 1 -->
+    <div class="category">
+      <div class="category-title">1. Tool Contracts & Idempotency</div>
+
+      <div class="check-item">
+        <div class="box"></div>
+        <div class="check-text">
+          <div class="check-title">1. Write-Side Idempotency Keys [BLOCKER]</div>
+          <div class="check-desc">All state-modifying tools (payments, emails, DB writes) pass unique client-generated UUID keys to prevent duplicate execution when the agent retries after network timeouts.</div>
+        </div>
+      </div>
+
+      <div class="check-item">
+        <div class="box"></div>
+        <div class="check-text">
+          <div class="check-title">2. Strict Argument Schema Validation</div>
+          <div class="check-desc">Every tool call payload is strictly validated via Zod/Pydantic schemas <em>before</em> passing to business logic. The agent is prevented from executing raw hallucinated JSON types.</div>
+        </div>
+      </div>
+
+      <div class="check-item">
+        <div class="box"></div>
+        <div class="check-text">
+          <div class="check-title">3. Hard Max-Step Execution Bound</div>
+          <div class="check-desc">The agent orchestrator enforces a deterministic ceiling (e.g. <code>max_steps = 8</code>). No autonomous reasoning loop can run unbounded and burn infinite context tokens.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pillar 2 -->
+    <div class="category">
+      <div class="category-title">2. Failure Handling & Degradation</div>
+
+      <div class="check-item">
+        <div class="box"></div>
+        <div class="check-text">
+          <div class="check-title">4. Silent Swallowing Audit [BLOCKER]</div>
+          <div class="check-desc">Tested against synthetic 403, 500, and empty responses. The agent must acknowledge failure or escalate to human support—never hallucinate fake data to pretend the tool worked.</div>
+        </div>
+      </div>
+
+      <div class="check-item">
+        <div class="box"></div>
+        <div class="check-text">
+          <div class="check-title">5. Upstream Provider Timeout & Fallback</div>
+          <div class="check-desc">Tools have strict per-call timeouts (< 8s). When upstream APIs stall, the agent follows a deterministic fallback path rather than freezing the user interface.</div>
+        </div>
+      </div>
+
+      <div class="check-item">
+        <div class="box"></div>
+        <div class="check-text">
+          <div class="check-title">6. Context Poisoning Defense</div>
+          <div class="check-desc">Tool return payloads are truncated and sanitized. Raw 50-page HTML or stack traces are blocked from blowing out the LLM context window into reflection loops.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pillar 3 -->
+    <div class="category">
+      <div class="category-title">3. Evaluation Rigor & Statistics</div>
+
+      <div class="check-item">
+        <div class="box"></div>
+        <div class="check-text">
+          <div class="check-title">7. Multi-Run Statistical Sampling ($N \ge 3$)</div>
+          <div class="check-desc">Critical test suites are executed at least 3 times across non-zero temperatures. Pass rates are calculated with Wilson confidence intervals—never trusting a single lucky run.</div>
+        </div>
+      </div>
+
+      <div class="check-item">
+        <div class="box"></div>
+        <div class="check-text">
+          <div class="check-title">8. Anchor Non-Regression Gate [BLOCKER]</div>
+          <div class="check-desc">A designated suite of 20+ "sacred" high-stakes customer scenarios must have a 100% pass rate. System prompt changes cannot introduce negative deltas on core business logic.</div>
+        </div>
+      </div>
+
+      <div class="check-item">
+        <div class="box"></div>
+        <div class="check-text">
+          <div class="check-title">9. Trajectory Sequence Verification</div>
+          <div class="check-desc">Tests assert on the intermediate tool sequence (e.g. <code>search -> validate -> execute</code>). Catches "Right Answer, Wrong Path" anomalies before they break in production.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pillar 4 -->
+    <div class="category">
+      <div class="category-title">4. Human Oversight & Observability</div>
+
+      <div class="check-item">
+        <div class="box"></div>
+        <div class="check-text">
+          <div class="check-title">10. 1-Click "Failure-to-Test" Logging</div>
+          <div class="check-desc">Production traces with negative feedback or errors are serialized and exportable directly into the developer CI test suite as reproducible regression cases.</div>
+        </div>
+      </div>
+
+      <div class="danger-callout" style="margin: 4px 0 0 0; padding: 4px 8px;">
+        <strong>Red Flag:</strong> If your agent has write permissions without Idempotency (#1) and Silent Error Trapping (#4), it is high risk.
+      </div>
+    </div>
+
+  </div>
+
+  <div class="footer-cta">
+    <div>
+      <div class="cta-title">Automate this checklist with The Production Agent Testing Kit</div>
+      <div class="cta-desc">TypeScript trajectory eval harness • 1-click failure ingestion • Statistical confidence calculator • CI recipes</div>
+    </div>
+    <div class="cta-tag">gumroad.com/l/agent-testing-kit</div>
+  </div>
+
+</body>
+</html>
