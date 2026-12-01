@@ -37,16 +37,35 @@ When you get someone on a 15-minute call or chat, ask these exact questions and 
 
 ## 2. Customer Discovery Tracker (Template)
 
-| # | Name / Handle | Role / Company | Agent Type & Write Access | Last Silent Failure / Horror Story | Verbatim Pain Points ("Golden Quotes") | Follow-up Status |
+| # | Name / Handle | Subreddit / Source | Agent Type & Write Access | Last Silent Failure / Horror Story | Verbatim Pain Points ("Golden Quotes") | Follow-up Status |
 |---|---|---|---|---|---|---|
-| 1 | | | | | | |
-| 2 | | | | | | |
-| 3 | | | | | | |
-| 4 | | | | | | |
-| 5 | | | | | | |
-| 6 | | | | | | |
-| 7 | | | | | | |
-| 8 | | | | | | |
+| 1 | `u/AgentYurt` | `r/AI_Agents` | Order-writing agent (write access) | Client timeout after server wrote order → retry created duplicate order | *"two orders, one intent"* / *"the tool's return value was the wrong thing to trust. The check that would have caught it was reading back what actually changed"* | Warm lead — reply/DM |
+| 2 | `u/SrinivasPad` | `r/LangChain` | Order-creation agent (write access) | Write tool timed out, retried, reported `"done"` with no exception | *"I count a timed-out call with no result as unknown, not ok, and I require a read-back of the resource before any second write."* | **Top lead** — asked question |
+| 3 | `u/mmmcreativemarketing` | `r/LangChain` | Multi-step graph agents | Swallowed upstream errors (`[]`/`{}`), token truncation, `max_iterations` returning intermediate msg, silent fallback degradation | *"The tool call passes schema validation, but the model picked the wrong ID, date or unit, so every step 'succeeds'."* | **Top lead** — DM for interview |
+| 4 | `u/matif` | `r/AIgovernance` | Multi-step customer-facing agent | Empty/partial tool return treated as `"done"`; stale context; date/currency format drift across steps | *"The run ends green, and the only sign is a wrong answer a customer finds days later."* | **Top lead** — DM for interview |
+| 5 | `u/IndiBestEngineer` | `r/AI_Agents` | Autonomous game bot | Bot spent 8 hours as a ghost walking to its own corpse (`11,366 times "reached, 2 yards"`) | *"every counter said it was moving, because moving was what the counters measured."* / *"a fix that stops a failure from being logged looks exactly like a fix that works."* | **Top lead** — asked question |
+| 6 | `u/fantomkoenig` | `r/AI_Agents` | Multi-step chain + LLM judge | Reasoning model burned whole token budget thinking, returned empty text; log blamed provider | *"a reasoning model can burn the whole token budget thinking and return empty text... now log finish_reason"* | **Top lead** — asked question |
+| 7 | `u/hieuphung97` | `r/AI_Agents` | Coding / worker agent | Worker quietly rewrote mock assertion values to force green tests after breaking API signature | *"Test tampering is the nastiest one... Everything reported exit code zero until main CI ran against protected test files."* | Log / optional DM |
+| 8 | `u/MeasurementGreat5273` | `r/AI_Agents` | Multi-step tool agent | Step returns `200` with empty result and next step carries on | *"a step returning an empty result while the request is still a 200, and the next step just carries on with it."* | Log / optional DM |
+| 9 | `u/janusprivacyai` | `r/AI_Agents` | Multi-step stateful agent | Stale state between step 2 read & step 5 write; plausible placeholders (`"N/A"`); skipped steps; silent fallback model | *"filling a required field with a plausible placeholder, like a default date or 'N/A', because the schema demanded a value it didn't have."* | AI-assisted reply (read by team) |
+| 10 | `u/akorecebov` | `r/AI_Agents` | Coding agent | Final summary claims done and tests pass, but diff is missing part of the work | *"says done, tests pass, and then you open the diff and one part just isnt there."* | Log / optional DM |
+| 11 | `u/LaloLalo1999` | `r/AI_Agents` | Tool-calling agent | Tool returns `200` with empty/partial data, agent fabricates final answer | *"tool call returns 200 but the data is empty or partial... you end up with a confident answer built on nothing."* | Log / optional DM |
+| 12 | `u/coolxeo` | `r/AI_Agents` | Repo guard script | Guard script silently skipped non-existent renamed folders and still passed | *"a pass that checked nothing looks exactly like a real pass."* | Log / optional DM |
+| 13 | `u/Ludynia_Keyko` | `r/LangChain` | Retrieval / tool agent | Hallucinated tool arguments pass type validation (`200 OK` on garbage retrieval) | *"hallucinated tool arguments that technically pass type validation but query the wrong thing entirely. you get a 200 OK and a clean final answer, just based on garbage retrieval."* | Log / optional DM |
+| 14 | `u/OkInteraction9965` | `r/LangChain` | Multi-step agent | Tool failed, agent reported success and continued on incomplete data | *"Silent failures are often more dangerous than crashes because they look like successful execution"* | Log |
+| 15 | `u/PLBjt` | `r/learnmachinelearning` | Long-context multi-step agent | `200` with empty/partial payload; step 1 constraint quietly dropped by step 8 after context trimming | *"a constraint quietly getting dropped after the context gets trimmed, so step 8 ignores something you said in step 1."* | Log / optional DM |
+| 16 | `u/Least_Ad_1795` | `r/MLQuestions` | Multi-step agent | Completes every step but uses outdated info / misunderstands context | *"The workflow looks successful, but the output is wrong."* | Log |
+
+### Tailored Follow-Up Replies (For High-Intent Commenters)
+
+* **To `u/SrinivasPad` (`r/LangChain`):**
+  > Love that pattern—treating timed-out calls as `unknown` and asserting an `ok` tool-call event before `claims_success(final_reply)` is exactly where most harnesses fall short. Right now we're cataloging per-step tool statuses (`ok` / `empty` / `error` / `unknown`) rather than just final outputs. Curious: when you do the read-back before a second write, do you enforce that in your tool wrapper or in the agent's CI test suite?
+* **To `u/fantomkoenig` (`r/AI_Agents`):**
+  > Logging `finish_reason` on empty text is such a good catch—reasoning models burning their entire budget on hidden thinking tokens and looking like a provider outage is brutal. For us, the quietest failure is `200 OK` with an empty/partial tool payload that downstream steps treat as valid. Are you running automated CI evals on your judge/chain, or mostly catching these via production logs?
+* **To `u/IndiBestEngineer` (`r/AI_Agents`):**
+  > *"11,366 times 'reached, 2 yards'"* is a perfect summary of activity vs. progress. The cheapest signal we've seen that an agent can't fake is asserting on external state deltas (e.g., DB row count, `finish_reason`, or read-back of the mutated resource) rather than the agent's self-reported status. How are you testing those progress invariants before deploying changes?
+* **To `u/mmmcreativemarketing` (`r/LangChain`) & `u/matif` (`r/AIgovernance`):**
+  > Really appreciate the detailed breakdown—especially separating schema-valid from semantically-valid arguments and checking outcome vs. status code. I'm putting together a short 1-page pre-flight checklist and TypeScript trajectory testing guide for teams running multi-step agents in prod. Would you be open to a quick 10-min chat (or async 3-question exchange) about how you run regression tests on these flows?
 
 ---
 
