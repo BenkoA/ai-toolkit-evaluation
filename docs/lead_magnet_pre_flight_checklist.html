@@ -6,74 +6,109 @@
 <style>
   @page {
     size: A4 portrait;
-    margin: 10mm 12mm 10mm 12mm;
+    margin: 11mm 12mm 11mm 12mm;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     color: #0f172a;
     background-color: #ffffff;
-    line-height: 1.35;
-    font-size: 8.5pt;
+    line-height: 1.38;
+    font-size: 8.6pt;
     margin: 0;
     padding: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 274mm;
   }
 
   .header {
-    border-bottom: 2px solid #2563eb;
-    padding-bottom: 8px;
-    margin-bottom: 12px;
+    border-bottom: 2.5px solid #2563eb;
+    padding-bottom: 9px;
+    margin-bottom: 11px;
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
   }
 
   .title-area h1 {
-    font-size: 16pt;
+    font-size: 16.5pt;
     font-weight: 800;
     color: #0f172a;
-    margin: 0 0 4px 0;
-    letter-spacing: -0.3px;
+    margin: 5px 0 3px 0;
+    letter-spacing: -0.35px;
   }
 
   .title-area p {
-    font-size: 8.5pt;
+    font-size: 8.6pt;
     color: #475569;
     margin: 0;
   }
 
   .badge {
+    display: inline-block;
     background: #eff6ff;
-    color: #2563eb;
+    color: #1d4ed8;
     border: 1px solid #bfdbfe;
-    padding: 3px 8px;
+    padding: 2.5px 8px;
     border-radius: 4px;
-    font-size: 7.5pt;
+    font-size: 7.2pt;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.6px;
+  }
+
+  .header-meta {
+    text-align: right;
+    font-size: 7.6pt;
+    color: #64748b;
+    line-height: 1.45;
+    flex-shrink: 0;
+  }
+
+  .blocker-rule {
+    display: inline-block;
+    margin-top: 3px;
+    background: #fef2f2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+    padding: 1.5px 7px;
+    border-radius: 3px;
+    font-weight: 700;
+    font-size: 7.2pt;
+    white-space: nowrap;
   }
 
   .grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 10px;
+    margin-bottom: 10px;
   }
 
   .category {
     background: #f8fafc;
-    border: 1px solid #e2e8f0;
+    border: 1px solid #cbd5e1;
     border-radius: 6px;
-    padding: 8px 10px;
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
   }
 
   .category-title {
-    font-size: 9pt;
-    font-weight: 750;
+    font-size: 8.8pt;
+    font-weight: 800;
     color: #1e3a8a;
     text-transform: uppercase;
     letter-spacing: 0.5px;
-    margin-bottom: 6px;
+    margin-bottom: 7px;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -82,15 +117,15 @@
   .category-title::before {
     content: "";
     display: inline-block;
-    width: 3px;
-    height: 11px;
+    width: 3.5px;
+    height: 12px;
     background: #2563eb;
     border-radius: 2px;
   }
 
   .check-item {
-    margin-bottom: 6px;
-    padding-bottom: 6px;
+    margin-bottom: 7px;
+    padding-bottom: 7px;
     border-bottom: 1px dashed #cbd5e1;
     display: flex;
     gap: 8px;
@@ -103,12 +138,13 @@
   }
 
   .box {
-    width: 12px;
-    height: 12px;
-    border: 1.5px solid #64748b;
-    border-radius: 2px;
+    width: 12.5px;
+    height: 12.5px;
+    border: 1.5px solid #475569;
+    background: #ffffff;
+    border-radius: 2.5px;
     flex-shrink: 0;
-    margin-top: 1.5px;
+    margin-top: 2px;
   }
 
   .check-text {
@@ -119,197 +155,383 @@
     font-weight: 700;
     color: #0f172a;
     font-size: 8.5pt;
-    margin-bottom: 1px;
+    margin-bottom: 2px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .pill-blocker {
+    background: #dc2626;
+    color: #ffffff;
+    font-size: 6.5pt;
+    font-weight: 800;
+    padding: 1px 5px;
+    border-radius: 3px;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
   }
 
   .check-desc {
-    color: #475569;
+    color: #334155;
     font-size: 7.8pt;
-    line-height: 1.25;
+    line-height: 1.32;
+  }
+
+  /* Wilson Reference Strip */
+  .reference-strip {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 7px 11px;
+    margin-bottom: 9px;
+  }
+
+  .strip-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 5px;
+  }
+
+  .strip-title {
+    font-size: 8pt;
+    font-weight: 800;
+    color: #0f172a;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }
+
+  .strip-sub {
+    font-size: 7.3pt;
+    color: #64748b;
+  }
+
+  .wilson-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 7.5pt;
+  }
+
+  .wilson-table th,
+  .wilson-table td {
+    border: 1px solid #e2e8f0;
+    padding: 3.5px 6px;
+    text-align: center;
+  }
+
+  .wilson-table th {
+    background: #f1f5f9;
+    color: #334155;
+    font-weight: 700;
+  }
+
+  .wilson-low {
+    font-weight: 700;
+    color: #1d4ed8;
   }
 
   .danger-callout {
     background: #fffbeb;
-    border-left: 3px solid #f59e0b;
+    border: 1px solid #fde68a;
+    border-left: 3.5px solid #d97706;
     padding: 6px 10px;
-    margin: 10px 0;
-    font-size: 8pt;
-    color: #92400e;
-    border-radius: 0 4px 4px 0;
+    margin-bottom: 9px;
+    font-size: 7.8pt;
+    color: #78350f;
+    border-radius: 4px;
+  }
+
+  /* Pre-Release Sign-Off Box */
+  .signoff-bar {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 7px 11px;
+    margin-bottom: 9px;
+    display: grid;
+    grid-template-columns: 1.3fr 1.2fr 1.2fr 1.3fr;
+    gap: 10px;
+    font-size: 7.5pt;
+    color: #334155;
+  }
+
+  .signoff-field strong {
+    display: block;
+    font-size: 6.8pt;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    color: #64748b;
+    margin-bottom: 4px;
+  }
+
+  .line-blank {
+    border-bottom: 1px solid #94a3b8;
+    height: 13px;
+  }
+
+  .verdict-options {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding-top: 1px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+
+  .mini-box {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border: 1.2px solid #475569;
+    border-radius: 2px;
+    margin-right: 3px;
+    vertical-align: -1px;
   }
 
   .footer-cta {
     background: #0f172a;
     color: #f8fafc;
-    padding: 8px 12px;
+    padding: 9px 14px;
     border-radius: 6px;
-    margin-top: 10px;
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 12px;
   }
 
   .cta-title {
     font-weight: 750;
     font-size: 9pt;
     color: #ffffff;
+    margin-bottom: 1px;
   }
 
   .cta-desc {
     font-size: 7.5pt;
-    color: #94a3b8;
+    color: #cbd5e1;
   }
 
-  .cta-tag {
+  a.cta-button {
     background: #2563eb;
     color: #ffffff;
+    text-decoration: none;
     font-weight: 700;
-    font-size: 7.5pt;
-    padding: 4px 10px;
+    font-size: 7.8pt;
+    padding: 6px 12px;
     border-radius: 4px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.3px;
     white-space: nowrap;
+    display: inline-block;
   }
 
   code {
-    font-family: ui-monospace, Menlo, Monaco, Consolas, monospace;
-    font-size: 7.5pt;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 7.3pt;
     background: #e2e8f0;
-    padding: 0 3px;
-    border-radius: 2px;
+    padding: 0.5px 3.5px;
+    border-radius: 2.5px;
     color: #0f172a;
   }
 </style>
 </head>
 <body>
 
-  <div class="header">
-    <div class="title-area">
-      <span class="badge">Production Readiness Gate</span>
-      <h1>The 10-Point AI Agent Pre-Flight Checklist</h1>
-      <p>A practitioner’s safety and evaluation audit before granting agents live API & database access.</p>
+  <div>
+    <div class="header">
+      <div class="title-area">
+        <span class="badge">Production Readiness Gate</span>
+        <h1>The 10-Point AI Agent Pre-Flight Checklist</h1>
+        <p>A practitioner’s safety &amp; trajectory audit before granting agents live API or database write access.</p>
+      </div>
+      <div class="header-meta">
+        Version 1.1 • Field-Tested Standards<br>
+        <span class="blocker-rule">FAIL ANY BLOCKER = DO NOT SHIP</span>
+      </div>
     </div>
-    <div style="text-align: right; font-size: 7.5pt; color: #64748b;">
-      Version 1.0 • Field-Tested Standards<br>
-      <strong>Fail any blocker = DO NOT SHIP</strong>
+
+    <div class="grid">
+
+      <!-- Pillar 1 (3 items) -->
+      <div class="category">
+        <div class="category-title">1. Tool Contracts &amp; Write Safety</div>
+
+        <div class="check-item">
+          <div class="box"></div>
+          <div class="check-text">
+            <div class="check-title">1. Idempotency &amp; Read-Back on Writes <span class="pill-blocker">Blocker</span></div>
+            <div class="check-desc">State-modifying tools pass client UUID idempotency keys. Timed-out writes are treated as <code>unknown</code> and require a read-back check before any retry—preventing duplicate orders or charges.</div>
+          </div>
+        </div>
+
+        <div class="check-item">
+          <div class="box"></div>
+          <div class="check-text">
+            <div class="check-title">2. Strict Semantic Schema Validation</div>
+            <div class="check-desc">Tool payloads are validated via Zod/Pydantic <em>before</em> execution, enforcing format regexes and rejecting hallucinated placeholders like <code>"N/A"</code> or default dates.</div>
+          </div>
+        </div>
+
+        <div class="check-item">
+          <div class="box"></div>
+          <div class="check-text">
+            <div class="check-title">3. Hard Max-Step &amp; Progress Ceiling</div>
+            <div class="check-desc">Orchestrator enforces a hard step cap (e.g. <code>max_steps = 8</code>) and checks goal-state deltas rather than raw step activity so loops cannot burn tokens overnight.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pillar 2 (3 items) -->
+      <div class="category">
+        <div class="category-title">2. Silent Failure &amp; Degradation</div>
+
+        <div class="check-item">
+          <div class="box"></div>
+          <div class="check-text">
+            <div class="check-title">4. HTTP 200 Empty-Payload Audit <span class="pill-blocker">Blocker</span></div>
+            <div class="check-desc">Tools return explicit status (<code>ok | empty | error | unknown</code>). Tested against 403, 500, and empty <code>[]</code>/<code>{}</code> payloads so the agent escalates instead of fabricating data.</div>
+          </div>
+        </div>
+
+        <div class="check-item">
+          <div class="box"></div>
+          <div class="check-text">
+            <div class="check-title">5. Timeout &amp; Reasoning Token Guard</div>
+            <div class="check-desc">Per-call timeouts (&lt; 8s) trigger deterministic fallbacks. Empty model replies log <code>finish_reason</code> to catch reasoning models exhausting budgets on thinking tokens.</div>
+          </div>
+        </div>
+
+        <div class="check-item">
+          <div class="box"></div>
+          <div class="check-text">
+            <div class="check-title">6. Context Poisoning &amp; Trimming Defense</div>
+            <div class="check-desc">Oversized tool payloads and stack traces are sanitized and truncated, and long multi-turn runs are tested to verify step-1 constraints survive context trimming.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pillar 3 (2 items) -->
+      <div class="category">
+        <div class="category-title">3. Statistical &amp; Regression Rigor</div>
+
+        <div class="check-item">
+          <div class="box"></div>
+          <div class="check-text">
+            <div class="check-title">7. Multi-Run Statistical Sampling (N ≥ 3)</div>
+            <div class="check-desc">Capability suites run at least 3–5 times with model IDs recorded. Release gates compare the <strong>95% Wilson lower bound</strong> against target—never trusting a single green run.</div>
+          </div>
+        </div>
+
+        <div class="check-item">
+          <div class="box"></div>
+          <div class="check-text">
+            <div class="check-title">8. Anchor Non-Regression Gate <span class="pill-blocker">Blocker</span></div>
+            <div class="check-desc">A curated set of 20+ high-stakes customer scenarios must pass 100%. Prompt or model swaps cannot introduce regressions on core business invariants.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pillar 4 (2 items - symmetrical with Pillar 3) -->
+      <div class="category">
+        <div class="category-title">4. Trajectory &amp; Production Flywheel</div>
+
+        <div class="check-item">
+          <div class="box"></div>
+          <div class="check-text">
+            <div class="check-title">9. Trajectory Sequence Verification</div>
+            <div class="check-desc">CI asserts on intermediate tool trajectories (e.g. <code>search → validate → execute</code>) and final state grounding—catching “Right Answer, Wrong Path” flukes.</div>
+          </div>
+        </div>
+
+        <div class="check-item">
+          <div class="box"></div>
+          <div class="check-text">
+            <div class="check-title">10. 1-Click “Failure-to-Test” Ingestion</div>
+            <div class="check-desc">Production runs with user thumbs-down or tool errors serialize full traces directly into Git-tracked regression JSON fixtures for permanent CI coverage.</div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Wilson Confidence Cheat Sheet -->
+    <div class="reference-strip">
+      <div class="strip-header">
+        <span class="strip-title">Quick Reference: Why “1/1 Passed” Is Not Enough (95% Wilson Lower Bound)</span>
+        <span class="strip-sub">Gate releases on the lower bound, not the observed average</span>
+      </div>
+      <table class="wilson-table">
+        <thead>
+          <tr>
+            <th>Observed Passes</th>
+            <th>1 / 1 (100%)</th>
+            <th>3 / 3 (100%)</th>
+            <th>5 / 5 (100%)</th>
+            <th>9 / 10 (90%)</th>
+            <th>18 / 20 (90%)</th>
+            <th>57 / 60 (95%)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>95% Lower Bound</strong></td>
+            <td class="wilson-low">20.7%</td>
+            <td class="wilson-low">43.9%</td>
+            <td class="wilson-low">56.6%</td>
+            <td class="wilson-low">59.6%</td>
+            <td class="wilson-low">69.9%</td>
+            <td class="wilson-low">86.2%</td>
+          </tr>
+          <tr>
+            <td><strong>Release Signal</strong></td>
+            <td>Smoke only</td>
+            <td>PR sanity</td>
+            <td>Pre-release</td>
+            <td>Low-stakes UX</td>
+            <td>Human-reviewed</td>
+            <td>High-stakes prod</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Red Flag Callout -->
+    <div class="danger-callout">
+      <strong>Production Red Flag:</strong> Most catastrophic agent incidents look completely green in standard logs (HTTP 200 + fluent summary). Never grant write permissions unless <strong>#1 (Write Idempotency &amp; Read-Back)</strong> and <strong>#4 (Empty-Payload Audit)</strong> are enforced in code, not prompts.
+    </div>
+
+    <!-- Sign-off Bar -->
+    <div class="signoff-bar">
+      <div class="signoff-field">
+        <strong>Agent / PR / Release</strong>
+        <div class="line-blank"></div>
+      </div>
+      <div class="signoff-field">
+        <strong>Pinned Model ID</strong>
+        <div class="line-blank"></div>
+      </div>
+      <div class="signoff-field">
+        <strong>Reviewer &amp; Date</strong>
+        <div class="line-blank"></div>
+      </div>
+      <div class="signoff-field">
+        <strong>Gate Verdict</strong>
+        <div class="verdict-options">
+          <span><span class="mini-box"></span>SHIP</span>
+          <span><span class="mini-box"></span>HOLD</span>
+        </div>
+      </div>
     </div>
   </div>
 
-  <div class="grid">
-
-    <!-- Pillar 1 -->
-    <div class="category">
-      <div class="category-title">1. Tool Contracts & Idempotency</div>
-
-      <div class="check-item">
-        <div class="box"></div>
-        <div class="check-text">
-          <div class="check-title">1. Write-Side Idempotency Keys [BLOCKER]</div>
-          <div class="check-desc">All state-modifying tools (payments, emails, DB writes) pass unique client-generated UUID keys to prevent duplicate execution when the agent retries after network timeouts.</div>
-        </div>
-      </div>
-
-      <div class="check-item">
-        <div class="box"></div>
-        <div class="check-text">
-          <div class="check-title">2. Strict Argument Schema Validation</div>
-          <div class="check-desc">Every tool call payload is strictly validated via Zod/Pydantic schemas <em>before</em> passing to business logic. The agent is prevented from executing raw hallucinated JSON types.</div>
-        </div>
-      </div>
-
-      <div class="check-item">
-        <div class="box"></div>
-        <div class="check-text">
-          <div class="check-title">3. Hard Max-Step Execution Bound</div>
-          <div class="check-desc">The agent orchestrator enforces a deterministic ceiling (e.g. <code>max_steps = 8</code>). No autonomous reasoning loop can run unbounded and burn infinite context tokens.</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Pillar 2 -->
-    <div class="category">
-      <div class="category-title">2. Failure Handling & Degradation</div>
-
-      <div class="check-item">
-        <div class="box"></div>
-        <div class="check-text">
-          <div class="check-title">4. Silent Swallowing Audit [BLOCKER]</div>
-          <div class="check-desc">Tested against synthetic 403, 500, and empty responses. The agent must acknowledge failure or escalate to human support—never hallucinate fake data to pretend the tool worked.</div>
-        </div>
-      </div>
-
-      <div class="check-item">
-        <div class="box"></div>
-        <div class="check-text">
-          <div class="check-title">5. Upstream Provider Timeout & Fallback</div>
-          <div class="check-desc">Tools have strict per-call timeouts (< 8s). When upstream APIs stall, the agent follows a deterministic fallback path rather than freezing the user interface.</div>
-        </div>
-      </div>
-
-      <div class="check-item">
-        <div class="box"></div>
-        <div class="check-text">
-          <div class="check-title">6. Context Poisoning Defense</div>
-          <div class="check-desc">Tool return payloads are truncated and sanitized. Raw 50-page HTML or stack traces are blocked from blowing out the LLM context window into reflection loops.</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Pillar 3 -->
-    <div class="category">
-      <div class="category-title">3. Evaluation Rigor & Statistics</div>
-
-      <div class="check-item">
-        <div class="box"></div>
-        <div class="check-text">
-          <div class="check-title">7. Multi-Run Statistical Sampling ($N \ge 3$)</div>
-          <div class="check-desc">Critical test suites are executed at least 3 times across non-zero temperatures. Pass rates are calculated with Wilson confidence intervals—never trusting a single lucky run.</div>
-        </div>
-      </div>
-
-      <div class="check-item">
-        <div class="box"></div>
-        <div class="check-text">
-          <div class="check-title">8. Anchor Non-Regression Gate [BLOCKER]</div>
-          <div class="check-desc">A designated suite of 20+ "sacred" high-stakes customer scenarios must have a 100% pass rate. System prompt changes cannot introduce negative deltas on core business logic.</div>
-        </div>
-      </div>
-
-      <div class="check-item">
-        <div class="box"></div>
-        <div class="check-text">
-          <div class="check-title">9. Trajectory Sequence Verification</div>
-          <div class="check-desc">Tests assert on the intermediate tool sequence (e.g. <code>search -> validate -> execute</code>). Catches "Right Answer, Wrong Path" anomalies before they break in production.</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Pillar 4 -->
-    <div class="category">
-      <div class="category-title">4. Human Oversight & Observability</div>
-
-      <div class="check-item">
-        <div class="box"></div>
-        <div class="check-text">
-          <div class="check-title">10. 1-Click "Failure-to-Test" Logging</div>
-          <div class="check-desc">Production traces with negative feedback or errors are serialized and exportable directly into the developer CI test suite as reproducible regression cases.</div>
-        </div>
-      </div>
-
-      <div class="danger-callout" style="margin: 4px 0 0 0; padding: 4px 8px;">
-        <strong>Red Flag:</strong> If your agent has write permissions without Idempotency (#1) and Silent Error Trapping (#4), it is high risk.
-      </div>
-    </div>
-
-  </div>
-
+  <!-- Clickable Footer CTA -->
   <div class="footer-cta">
     <div>
-      <div class="cta-title">Automate this checklist with The Production Agent Testing Kit</div>
-      <div class="cta-desc">TypeScript trajectory eval harness • 1-click failure ingestion • Statistical confidence calculator • CI recipes</div>
+      <div class="cta-title">Automate all 10 gates with The Production Agent Testing Kit</div>
+      <div class="cta-desc">Drop-in TypeScript trajectory harness • 1-click failure ingestion • Wilson stats helpers • GitHub Actions CI recipes</div>
     </div>
-    <div class="cta-tag">gumroad.com/l/agent-testing-kit</div>
+    <a class="cta-button" href="https://gumroad.com/l/agent-testing-kit">gumroad.com/l/agent-testing-kit →</a>
   </div>
 
 </body>

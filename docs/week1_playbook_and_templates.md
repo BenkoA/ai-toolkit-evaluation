@@ -78,17 +78,20 @@ When you get someone on a 15-minute call or chat, ask these exact questions and 
 If you test traditional software once and the assertion passes, it passes.
 If you test an AI agent once and it passes, you have learned almost nothing.
 
-Here is why:
+On a 1/1 green test run, the 95% Wilson confidence lower bound is just **20.7%**. A workflow that fails 30% of the time in production still passes on the first try 7 times out of 10.
 
-1. Probabilistic sampling: With non-zero temperature, a single pass is just one draw from a wide distribution. A test with a true 70% success rate still passes on the first try 7 times out of 10.
-2. The "Right Answer, Wrong Path" trap: An agent can reach the correct final text response while taking a fragile, unintended intermediate trajectory (e.g. hitting an unnecessary tool loop or hallucinating a tool response).
-3. Provider seed drift: Cloud LLM providers silently update backend optimizations, shifting output distributions without warning.
+And in multi-step agents, a single "green" output often hides real production bugs:
 
-When we interview teams shipping production agents with tool calls, we see the same pattern:
-- Blocker tests (JSON schemas, write idempotency, safety) need 100% deterministic passes.
-- Capability tests need statistical sampling (N >= 3) with Wilson score confidence intervals.
+1. **Two orders, one intent:** A write tool times out on the client after the server already processed it. The agent sees no error, retries, and silently creates a duplicate order.
+2. **200 OK with an empty `[]` payload:** A lookup tool swallows an upstream error and returns `[]`. The agent treats "no error" as "done" and writes a confident answer built on nothing.
+3. **Activity without progress:** An agent loops through tool calls for hours without changing the actual goal state—every step counter says it's working while burning tokens.
+4. **Silent reasoning exhaustion:** A reasoning model burns its entire token budget thinking and returns empty text (`finish_reason: "length"`), looking like a provider outage.
 
-How is your team currently deciding whether an agent change is "good enough" to deploy? Are you running multi-sample evaluations in CI, or are you still relying on local vibe checks?
+When teams ship agents with tool calls, a single-run final-text check misses all four:
+- **Blocker gates** (write idempotency + read-back, explicit `ok | empty | error | unknown` tool statuses, Zod schemas) need 100% deterministic passes on every PR.
+- **Capability gates** need multi-run sampling (N ≥ 3 to 5) gated on the **95% Wilson lower bound**, not a lucky 1/1 pass.
+
+How is your team currently deciding whether an agent change is "good enough" to deploy? Are you asserting on the tool trajectory and running multi-sample evals in CI, or still relying on local vibe checks?
 ```
 
 ---
