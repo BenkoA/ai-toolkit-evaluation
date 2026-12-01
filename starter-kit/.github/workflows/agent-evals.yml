@@ -1,0 +1,33 @@
+name: Agent Trajectory Evals
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  deterministic-evals:
+    name: Fast Deterministic Trajectory & Schema Checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: starter-kit
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: starter-kit/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run trajectory & silent-failure evals
+        run: npm test

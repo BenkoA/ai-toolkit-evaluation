@@ -1,0 +1,22 @@
+{
+  "name": "production-agent-testing-kit",
+  "version": "0.1.0",
+  "description": "TypeScript trajectory evaluation harness, silent-failure assertions, Wilson confidence calculator, and 1-click failure ingestion for production AI agents.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.6"
+  }
+}
