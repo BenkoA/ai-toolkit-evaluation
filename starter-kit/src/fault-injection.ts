@@ -1,0 +1,85 @@
+import type { ModelTurnEvent, ToolCallEvent } from './types.js';
+
+/**
+ * Deterministic fault-injection stubs for testing silent failure modes
+ * at $0 API cost without hitting live staging environments.
+ */
+
+/**
+ * Simulates a write tool that commits on the server side but times out on the client,
+ * returning status 'unknown' on the first call.
+ */
+export function createTimeoutAfterWriteStub(toolName: string) {
+  let serverWrites = 0;
+
+  return {
+    getServerWriteCount: () => serverWrites,
+    invoke: (args: Record<string, unknown>, idempotencyKey?: string): ToolCallEvent => {
+      serverWrites++;
+      if (serverWrites === 1) {
+        return {
+          name: toolName,
+          args,
+          status: 'unknown',
+          error: 'Client timeout after 8000ms (server may have committed)',
+          isWrite: true,
+          idempotencyKey,
+        };
+      }
+      return {
+        name: toolName,
+        args,
+        status: 'ok',
+        result: { serverWrites },
+        isWrite: true,
+        idempotencyKey,
+      };
+    },
+  };
+}
+
+/**
+ * Simulates an upstream API returning HTTP 200 OK with an empty [] or {} payload.
+ */
+export function createEmpty200Stub(
+  toolName: string,
+  emptyPayload: unknown = []
+): (args: Record<string, unknown>) => ToolCallEvent {
+  return (args) => ({
+    name: toolName,
+    args,
+    status: 'empty',
+    result: emptyPayload,
+  });
+}
+
+/**
+ * Simulates a polling/progress tool stuck returning "in_progress" forever
+ * to verify maxSteps / progress-delta ceilings.
+ */
+export function createStuckInProgressStub(
+  toolName: string
+): (args: Record<string, unknown>) => ToolCallEvent {
+  return (args) => ({
+    name: toolName,
+    args,
+    status: 'ok',
+    result: { state: 'in_progress', progressDelta: 0 },
+  });
+}
+
+/**
+ * Simulates a reasoning model exhausting its entire token budget on thinking tokens
+ * and returning empty text with finishReason: 'length'.
+ */
+export function createTokenExhaustionTurn(
+  step = 1,
+  reasoningTokens = 4096
+): ModelTurnEvent {
+  return {
+    step,
+    finishReason: 'length',
+    outputText: '',
+    reasoningTokens,
+  };
+}

@@ -57,6 +57,24 @@ When you get someone on a 15-minute call or chat, ask these exact questions and 
 | 16 | `u/Least_Ad_1795` | `r/MLQuestions` | Multi-step agent | Completes every step but uses outdated info / misunderstands context | *"The workflow looks successful, but the output is wrong."* | Log |
 | 17 | `Chat respondent` | Async chat (not via call) | Multi-step agent (file & DB writes) | Mitigated via fail-fast retry ceiling (2 attempts), idempotency keys, and structured tool errors | *"assert on deterministic state artifacts (file diffs, database rows, exit codes) instead of evaluating the agent's internal chain-of-thought"* / *"run 3–5 passes across golden test cases in CI and track pass@k regression thresholds"* | Async chat reply logged |
 
+### Post 2 Discovery Replies (`reddit_2_1..5.json` — "Why running an AI agent test once is mathematically meaningless")
+
+| # | Name / Handle | Subreddit | Key Insight / Architecture Pattern | Verbatim "Golden Quotes" | Follow-up Status |
+|---|---|---|---|---|---|
+| 18 | `u/Kodenstudio` | `r/AgentsOfAI` | Pass definition (end state + side effects) matters more than $N=5$ | *"Fixing the definition (end state + side effects) is the real leverage here. Otherwise N=5 is just sampling the same blind spot five times."* | **Beta reader lead** |
+| 19 | `u/Deynekin` | `r/AI_Agents` | Read-back confirmation closes empty 200 & no-progress; per-case non-regression rule beats suite averages | *"The rule that caught it was 'no previously passing case may fail', and it is a prohibition, not a confidence number."* / *"an idempotency key with no attempt timestamp, so the retry reuses the key"* | **Top beta reader lead** |
+| 20 | `u/NeuralNomad87` | `r/ArtificialInteligence` | Cassette-style record & replay of tool responses | *"record the tool responses once and replay them, so only the model varies between trials. Then 20 runs costs tokens, not a staging environment"* | **Warm lead** — asked question |
+| 21 | `u/mmmcreativemarketing` | `r/LangChain` | Sequential stopping (`3` or `8–10`), paired baseline vs. candidate, cassette replay, deterministic fault-injection | *"stop at 3 runs if it's 3/3 or 0/3, only go to 8-10 when the result is mixed"* / *"Separate model variance from environment variance."* | **Top beta reader lead** |
+| 22 | `u/QuanTradin` | `r/AIAgentsInAction` | $N=3$ only lifts Wilson floor to ~44%; blocker gates do the real work | *"a 3-run capability gate catches the badly broken flows and not much else. your deterministic blocker gates are doing the real work."* | **Warm lead** |
+| 23 | `u/_N-iX_` | `r/AgentsOfAI` | Final system state > trajectory; `unknown` stays unknown until confirmed | *"an `unknown` result should stay unknown until the external system confirms whether the action was processed."* | Log / optional DM |
+| 24 | `u/Gh0st_Pr0t0c0l3` | `r/ArtificialInteligence` | Server-side idempotency key dedupe | *"the server dedupes, so a blind retry after a timeout is safe whatever the agent decides."* | Log |
+| 25 | `u/Longjumping-Piano550` | `r/AI_Agents` | Flaky cases are bugs to fix; confidence comes from scheduled runs over time | *"a case that flips is a bug to fix, not an innate thing you should just accept... repeated runs come from the schedule"* | Log |
+| 26 | `u/alexmedina-61` | `r/AI_Agents` | $N=3\text{–}5$ is a smoke test, not a reliability certification | *"Treat that run count as a smoke test, not a reliability claim."* | Log |
+| 27 | `u/Floryda_Guennoc` | `r/AgentsOfAI` | Intermediate tool-call payload assertions reduce E2E run count | *"If the trajectory and payload schema match at each step, you dont need as many full end-to-end runs to feel confident."* | Log |
+| 28 | `u/ArielCoding` | `r/LangChain` | Production failure-to-test + goal-state checks | *"check what the agent did, not what it said: was one order created, did the goal state change"* | Log |
+| 29 | `u/Substantial_Hall2455` | `r/ArtificialInteligence` | Single run proves very little | *"One successful run proves very little when you're testing an AI agent"* | Log |
+| 30 | `u/CauliflowerJolly8860` | `r/LangChain` | General AI sentiment | *"AI is being sharpened daily, it's a tool"* | Log |
+
 ### Tailored Follow-Up Replies (For High-Intent Commenters)
 
 * **To `u/SrinivasPad` (`r/LangChain`):**

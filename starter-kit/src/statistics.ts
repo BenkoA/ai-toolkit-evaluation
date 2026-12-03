@@ -83,3 +83,88 @@ export async function evaluateMultiRun(
     errors,
   };
 }
+
+export interface SequentialRunReport extends WilsonInterval {
+  stoppedEarly: boolean;
+  errors: string[];
+}
+
+/**
+ * Sequential stopping evaluator (3-or-N rule):
+ * Runs `initialRuns` (default 3). If unanimous (all pass or all fail), stops early
+ * to save token budget. Only expands up to `maxRuns` (default 8) when results are mixed.
+ */
+export async function evaluateSequential(
+  fn: (runIndex: number) => Promise<void>,
+  initialRuns = 3,
+  maxRuns = 8,
+  confidence: 0.9 | 0.95 | 0.99 = 0.95
+): Promise<SequentialRunReport> {
+  let successes = 0;
+  let total = 0;
+  const errors: string[] = [];
+
+  for (let i = 0; i < initialRuns; i++) {
+    total++;
+    try {
+      await fn(i);
+      successes++;
+    } catch (err) {
+      errors.push(`Run ${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // Unanimous pass or unanimous fail -> stop early
+  if (successes === initialRuns || successes === 0) {
+    return {
+      ...wilsonScoreInterval(successes, total, confidence),
+      stoppedEarly: true,
+      errors,
+    };
+  }
+
+  for (let i = initialRuns; i < maxRuns; i++) {
+    total++;
+    try {
+      await fn(i);
+      successes++;
+    } catch (err) {
+      errors.push(`Run ${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  return {
+    ...wilsonScoreInterval(successes, total, confidence),
+    stoppedEarly: false,
+    errors,
+  };
+}
+
+export interface CaseVerdict {
+  caseId: string;
+  passed: boolean;
+}
+
+/**
+ * Per-case non-regression prohibition ("no previously passing case may fail").
+ * Prevents suite-level averages from hiding individual anchor regressions.
+ */
+export function assertNoRegression(
+  baseline: CaseVerdict[],
+  candidate: CaseVerdict[]
+): void {
+  const candidateMap = new Map(candidate.map((c) => [c.caseId, c.passed]));
+  const regressions: string[] = [];
+
+  for (const base of baseline) {
+    if (base.passed && candidateMap.get(base.caseId) === false) {
+      regressions.push(base.caseId);
+    }
+  }
+
+  if (regressions.length > 0) {
+    throw new Error(
+      `Regression detected: previously passing case(s) failed: ${regressions.join(', ')}`
+    );
+  }
+}
