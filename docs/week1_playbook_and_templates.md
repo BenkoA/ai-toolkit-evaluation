@@ -55,6 +55,7 @@ When you get someone on a 15-minute call or chat, ask these exact questions and 
 | 14 | `u/OkInteraction9965` | `r/LangChain` | Multi-step agent | Tool failed, agent reported success and continued on incomplete data | *"Silent failures are often more dangerous than crashes because they look like successful execution"* | Log |
 | 15 | `u/PLBjt` | `r/learnmachinelearning` | Long-context multi-step agent | `200` with empty/partial payload; step 1 constraint quietly dropped by step 8 after context trimming | *"a constraint quietly getting dropped after the context gets trimmed, so step 8 ignores something you said in step 1."* | Log / optional DM |
 | 16 | `u/Least_Ad_1795` | `r/MLQuestions` | Multi-step agent | Completes every step but uses outdated info / misunderstands context | *"The workflow looks successful, but the output is wrong."* | Log |
+| 17 | `Chat respondent` | Async chat (not via call) | Multi-step agent (file & DB writes) | Mitigated via fail-fast retry ceiling (2 attempts), idempotency keys, and structured tool errors | *"assert on deterministic state artifacts (file diffs, database rows, exit codes) instead of evaluating the agent's internal chain-of-thought"* / *"run 3–5 passes across golden test cases in CI and track pass@k regression thresholds"* | Async chat reply logged |
 
 ### Tailored Follow-Up Replies (For High-Intent Commenters)
 
@@ -66,6 +67,15 @@ When you get someone on a 15-minute call or chat, ask these exact questions and 
   > *"11,366 times 'reached, 2 yards'"* is a perfect summary of activity vs. progress. The cheapest signal we've seen that an agent can't fake is asserting on external state deltas (e.g., DB row count, `finish_reason`, or read-back of the mutated resource) rather than the agent's self-reported status. How are you testing those progress invariants before deploying changes?
 * **To `u/mmmcreativemarketing` (`r/LangChain`) & `u/matif` (`r/AIgovernance`):**
   > Really appreciate the detailed breakdown—especially separating schema-valid from semantically-valid arguments and checking outcome vs. status code. I'm putting together a short 1-page pre-flight checklist and TypeScript trajectory testing guide for teams running multi-step agents in prod. Would you be open to a quick 10-min chat (or async 3-question exchange) about how you run regression tests on these flows?
+
+### Async Chat Replies
+
+* **Entry #17 (Async chat — 3-question reply):**
+  > 1. **Intermediate trajectories:** We assert on deterministic state artifacts (file diffs, database rows, exit codes) instead of evaluating the agent's internal chain-of-thought. If the end state and touched resources match the contract, the trajectory is sound.
+  > 2. **Silent failures & retries:** Hard retry ceilings (fail-fast after 2 attempts) paired with strict idempotency-key logging. Tools must return structured errors rather than string dumps so the controller knows whether to retry or escalate.
+  > 3. **Statistical confidence:** Unit assertions are strictly binary pass/fail. For full multi-step agent runs, we run 3–5 passes across golden test cases in CI and track pass@k regression thresholds rather than relying on a single run.
+  >
+  > *"Enforcing strict CI gates and contract tests is the only way to keep AI velocity from turning into technical debt."*
 
 ---
 
