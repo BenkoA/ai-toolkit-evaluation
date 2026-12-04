@@ -3,418 +3,516 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AI Agent Pass-Rate &amp; Wilson Confidence Calculator</title>
+<title>Agent Pass-Rate &amp; Wilson Interval Calculator</title>
 <style>
   :root {
-    --bg: #f8fafc;
-    --card: #ffffff;
-    --text: #0f172a;
-    --muted: #475569;
-    --subtle: #64748b;
-    --border: #e2e8f0;
-    --primary: #2563eb;
-    --primary-soft: #eff6ff;
-    --green: #059669;
-    --green-soft: #ecfdf5;
-    --red: #dc2626;
-    --red-soft: #fef2f2;
-    --amber: #d97706;
-    --radius: 10px;
+    --bg: #ffffff;
+    --surface: #f7f7f5;
+    --ink: #141413;
+    --ink-2: #52524e;
+    --ink-3: #85857e;
+    --line: #e4e4e0;
+    --line-strong: #c8c8c2;
+    --accent: #1d4ed8;
+    --ship: #15803d;
+    --ship-bg: #f0fdf4;
+    --hold: #b91c1c;
+    --hold-bg: #fef2f2;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   }
 
   * { box-sizing: border-box; }
 
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-family: var(--sans);
     background: var(--bg);
-    color: var(--text);
+    color: var(--ink);
     margin: 0;
     padding: 0;
     line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
   }
 
-  .container {
-    max-width: 960px;
+  .wrap {
+    max-width: 880px;
     margin: 0 auto;
-    padding: 32px 20px 64px;
+    padding: 40px 24px 64px;
   }
 
+  /* Top bar */
   header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--ink);
     margin-bottom: 24px;
   }
 
-  .badge {
-    display: inline-block;
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
-    background: var(--primary-soft);
-    color: var(--primary);
-    padding: 4px 10px;
-    border-radius: 9999px;
-    margin-bottom: 10px;
-  }
-
   h1 {
-    font-size: 26px;
-    font-weight: 800;
-    margin: 0 0 6px 0;
-    letter-spacing: -0.4px;
-  }
-
-  .subtitle {
-    color: var(--muted);
-    font-size: 14.5px;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
     margin: 0;
   }
 
+  .top-link {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-2);
+    text-decoration: none;
+    border-bottom: 1px solid var(--line-strong);
+    padding-bottom: 1px;
+  }
+
+  .top-link:hover {
+    color: var(--ink);
+    border-bottom-color: var(--ink);
+  }
+
+  .lead {
+    font-size: 14px;
+    color: var(--ink-2);
+    margin: 0 0 20px 0;
+    max-width: 660px;
+  }
+
+  /* Preset strip */
   .presets {
     display: flex;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
-    margin: 18px 0 24px;
+    gap: 6px;
+    margin-bottom: 28px;
+  }
+
+  .presets-label {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-3);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-right: 6px;
   }
 
   .preset-btn {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 6px 12px;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--text);
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--bg);
+    color: var(--ink-2);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    padding: 4px 10px;
     cursor: pointer;
-    transition: border-color 0.15s, background 0.15s;
+    transition: all 0.12s ease;
   }
 
   .preset-btn:hover {
-    border-color: var(--primary);
-    background: var(--primary-soft);
-    color: var(--primary);
+    border-color: var(--ink);
+    color: var(--ink);
   }
 
-  .grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 20px;
+  .preset-btn.active {
+    background: var(--ink);
+    color: #fff;
+    border-color: var(--ink);
   }
 
-  @media (max-width: 760px) {
-    .grid { grid-template-columns: 1fr; }
+  /* Sections */
+  section {
+    padding: 24px 0;
+    border-top: 1px solid var(--line);
   }
 
-  .card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 20px;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  }
-
-  .card.full {
-    grid-column: 1 / -1;
+  .section-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 16px;
   }
 
   h2 {
-    font-size: 16px;
-    font-weight: 750;
-    margin: 0 0 4px 0;
+    font-size: 15px;
+    font-weight: 700;
+    margin: 0;
+    letter-spacing: -0.01em;
   }
 
-  .card-desc {
-    font-size: 13px;
-    color: var(--subtle);
-    margin: 0 0 16px 0;
+  .formula-note {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--ink-3);
   }
 
-  .inputs {
+  /* Controls */
+  .controls {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
-    margin-bottom: 18px;
+    margin-bottom: 20px;
+    align-items: end;
+  }
+
+  .controls-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .controls-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 640px) {
+    .controls, .controls-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 
   label {
     display: block;
-    font-size: 11.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.4px;
-    color: var(--subtle);
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-2);
     margin-bottom: 5px;
   }
 
   input, select {
     width: 100%;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
+    font-family: var(--mono);
     font-size: 14px;
-    font-weight: 600;
-    color: var(--text);
-    background: #fff;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    padding: 7px 10px;
   }
 
   input:focus, select:focus {
     outline: none;
-    border-color: var(--primary);
-    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    background: #fff;
+    border-color: var(--ink);
   }
 
-  .stats-row {
+  /* Readout table */
+  .readout {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
-    margin-bottom: 16px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    background: var(--surface);
+    margin-bottom: 20px;
   }
 
-  .stat-box {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px 12px;
+  .readout-cell {
+    padding: 12px 14px;
+    border-right: 1px solid var(--line);
   }
 
-  .stat-label {
+  .readout-cell:last-child {
+    border-right: none;
+  }
+
+  .readout-key {
+    font-family: var(--mono);
     font-size: 11px;
-    font-weight: 650;
-    color: var(--subtle);
+    color: var(--ink-3);
     text-transform: uppercase;
+    letter-spacing: 0.04em;
   }
 
-  .stat-value {
-    font-size: 20px;
-    font-weight: 800;
-    color: var(--text);
+  .readout-val {
+    font-family: var(--mono);
+    font-size: 22px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
     margin-top: 2px;
   }
 
-  .stat-value.primary { color: var(--primary); }
-
-  /* Interval Visual Bar */
-  .bar-wrap {
-    margin: 14px 0 16px;
+  .readout-val.accent {
+    color: var(--accent);
   }
 
-  .bar-track {
+  /* Precision Axis Plot */
+  .axis-wrap {
+    margin: 6px 0 20px;
+  }
+
+  .axis-track {
     position: relative;
-    height: 18px;
-    background: #e2e8f0;
-    border-radius: 9999px;
-    overflow: visible;
+    height: 28px;
+    border-bottom: 1px solid var(--line-strong);
   }
 
-  .bar-interval {
+  .axis-band {
     position: absolute;
-    top: 0;
-    height: 18px;
-    background: rgba(37, 99, 235, 0.28);
-    border: 2px solid var(--primary);
-    border-radius: 9999px;
-    transition: left 0.2s, width 0.2s;
+    bottom: 6px;
+    height: 10px;
+    background: rgba(29, 78, 216, 0.16);
+    border-left: 2px solid var(--accent);
+    border-right: 2px solid var(--accent);
+    transition: left 0.15s, width 0.15s;
   }
 
-  .bar-point {
+  .axis-band::after {
+    content: "";
     position: absolute;
-    top: -3px;
-    width: 4px;
-    height: 24px;
-    background: var(--text);
-    border-radius: 2px;
+    left: 0;
+    right: 0;
+    top: 4px;
+    height: 2px;
+    background: var(--accent);
+  }
+
+  .axis-point {
+    position: absolute;
+    bottom: 7px;
+    width: 8px;
+    height: 8px;
+    background: var(--ink);
+    border-radius: 50%;
     transform: translateX(-50%);
-    transition: left 0.2s;
+    transition: left 0.15s;
   }
 
-  .bar-target {
+  .axis-target {
     position: absolute;
-    top: -6px;
-    width: 2px;
-    height: 30px;
-    background: var(--red);
+    bottom: 0;
+    height: 26px;
+    width: 0;
+    border-left: 1.5px dashed var(--hold);
     transform: translateX(-50%);
-    transition: left 0.2s;
+    transition: left 0.15s;
   }
 
-  .bar-legend {
+  .axis-target-label {
+    position: absolute;
+    top: -14px;
+    left: 4px;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--hold);
+    white-space: nowrap;
+  }
+
+  .axis-ticks {
     display: flex;
     justify-content: space-between;
-    font-size: 11px;
-    color: var(--subtle);
-    margin-top: 6px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--ink-3);
+    margin-top: 4px;
   }
 
+  /* Verdict */
   .verdict {
-    padding: 12px 14px;
-    border-radius: 8px;
-    font-size: 13.5px;
-    font-weight: 600;
     display: flex;
-    align-items: center;
-    gap: 10px;
+    align-items: baseline;
+    gap: 12px;
+    padding: 11px 14px;
+    border: 1px solid var(--line);
+    border-left-width: 3px;
+    border-radius: 3px;
+    font-size: 13.5px;
   }
 
   .verdict.ship {
-    background: var(--green-soft);
-    color: #065f46;
-    border: 1px solid #a7f3d0;
+    background: var(--ship-bg);
+    border-color: #bbf7d0;
+    border-left-color: var(--ship);
+    color: #14532d;
   }
 
   .verdict.hold {
-    background: var(--red-soft);
-    color: #991b1b;
-    border: 1px solid #fecaca;
+    background: var(--hold-bg);
+    border-color: #fecaca;
+    border-left-color: var(--hold);
+    color: #7f1d1d;
   }
 
-  .verdict-pill {
+  .verdict-tag {
+    font-family: var(--mono);
     font-size: 11px;
-    font-weight: 800;
-    padding: 3px 8px;
-    border-radius: 4px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
     flex-shrink: 0;
   }
 
-  .verdict.ship .verdict-pill { background: var(--green); color: #fff; }
-  .verdict.hold .verdict-pill { background: var(--red); color: #fff; }
-
-  .compare-bars {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    margin-top: 10px;
+  /* Lower two-column grid */
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 36px;
+    border-top: 1px solid var(--line);
+    padding-top: 24px;
   }
 
-  .mini-bar-header {
+  .two-col section {
+    border-top: none;
+    padding: 0;
+  }
+
+  @media (max-width: 720px) {
+    .two-col { grid-template-columns: 1fr; gap: 28px; }
+  }
+
+  .metric-list {
+    border-top: 1px solid var(--line);
+  }
+
+  .metric-row {
     display: flex;
     justify-content: space-between;
-    font-size: 13px;
-    font-weight: 650;
-    margin-bottom: 4px;
+    align-items: baseline;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 13.5px;
   }
 
-  .mini-track {
-    height: 12px;
-    background: #e2e8f0;
-    border-radius: 9999px;
-    overflow: hidden;
+  .metric-row .val {
+    font-family: var(--mono);
+    font-size: 16px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
   }
 
-  .mini-fill {
-    height: 100%;
-    border-radius: 9999px;
-    transition: width 0.2s;
+  .metric-sub {
+    display: block;
+    font-size: 12px;
+    color: var(--ink-3);
   }
 
   footer {
-    margin-top: 32px;
-    padding-top: 18px;
-    border-top: 1px solid var(--border);
+    margin-top: 36px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
     display: flex;
     justify-content: space-between;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 12px;
     font-size: 12.5px;
-    color: var(--subtle);
+    color: var(--ink-3);
   }
 
   footer a {
-    color: var(--primary);
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink);
     text-decoration: none;
-    font-weight: 600;
+    border-bottom: 1px solid var(--line-strong);
+    padding-bottom: 1px;
+  }
+
+  footer a:hover {
+    border-bottom-color: var(--ink);
   }
 </style>
 </head>
 <body>
 
-<div class="container">
+<div class="wrap">
   <header>
-    <span class="badge">Zero-Dependency Evals Tool</span>
-    <h1>AI Agent Pass-Rate &amp; Wilson Confidence Calculator</h1>
-    <p class="subtitle">Stop trusting a single green run. Calculate 95% Wilson bounds, <code>pass@k</code> vs. <code>pass^k</code>, and exact CI sample sizes.</p>
+    <h1>Agent Pass-Rate &amp; Wilson Interval Calculator</h1>
+    <a class="top-link" href="https://drinupages.gumroad.com/l/agent-preflight-checklist" target="_blank" rel="noopener">10-Point Pre-Flight Checklist →</a>
   </header>
 
+  <p class="lead">
+    Observed pass rates over small eval suites are noisy. Gate releases on the lower bound of the Wilson score interval, separate <code>pass@k</code> from <code>pass^k</code>, and size your CI runs before shipping.
+  </p>
+
   <div class="presets">
-    <button class="preset-btn" onclick="applyPreset(1, 1, 85)">1 / 1 (Lucky Pass)</button>
-    <button class="preset-btn" onclick="applyPreset(3, 3, 85)">3 / 3 (PR Smoke)</button>
-    <button class="preset-btn" onclick="applyPreset(5, 5, 85)">5 / 5 (Pre-Release)</button>
-    <button class="preset-btn" onclick="applyPreset(18, 20, 85)">18 / 20 (90% Trap)</button>
-    <button class="preset-btn" onclick="applyPreset(57, 60, 85)">57 / 60 (Clears 85% Bar)</button>
+    <span class="presets-label">Presets:</span>
+    <button class="preset-btn" data-k="1" data-n="1" onclick="applyPreset(1, 1, 85, this)">1/1</button>
+    <button class="preset-btn" data-k="3" data-n="3" onclick="applyPreset(3, 3, 85, this)">3/3</button>
+    <button class="preset-btn" data-k="5" data-n="5" onclick="applyPreset(5, 5, 85, this)">5/5</button>
+    <button class="preset-btn active" data-k="18" data-n="20" onclick="applyPreset(18, 20, 85, this)">18/20</button>
+    <button class="preset-btn" data-k="57" data-n="60" onclick="applyPreset(57, 60, 85, this)">57/60</button>
   </div>
 
-  <div class="grid">
+  <!-- Section 1: Wilson Interval -->
+  <section>
+    <div class="section-head">
+      <h2>Wilson Score Interval &amp; Release Gate</h2>
+      <span class="formula-note">clearsTarget(k, n, target)</span>
+    </div>
 
-    <!-- Card 1: Wilson Score Interval -->
-    <section class="card full">
-      <h2>1. Wilson Score Confidence Interval &amp; Release Gate</h2>
-      <p class="card-desc">Compare your target reliability bar against the <strong>lower bound</strong> of the confidence interval, not the observed average.</p>
+    <div class="controls">
+      <div>
+        <label for="kInput">Passes (k)</label>
+        <input id="kInput" type="number" min="0" value="18">
+      </div>
+      <div>
+        <label for="nInput">Total Runs (n)</label>
+        <input id="nInput" type="number" min="1" value="20">
+      </div>
+      <div>
+        <label for="targetInput">Target Bar (%)</label>
+        <input id="targetInput" type="number" min="1" max="100" value="85">
+      </div>
+      <div>
+        <label for="confInput">Confidence</label>
+        <select id="confInput">
+          <option value="1.6449">90% (z = 1.64)</option>
+          <option value="1.96" selected>95% (z = 1.96)</option>
+          <option value="2.5758">99% (z = 2.58)</option>
+        </select>
+      </div>
+    </div>
 
-      <div class="inputs">
-        <div>
-          <label for="kInput">Passes (k)</label>
-          <input id="kInput" type="number" min="0" value="18">
-        </div>
-        <div>
-          <label for="nInput">Total Runs (n)</label>
-          <input id="nInput" type="number" min="1" value="20">
-        </div>
-        <div>
-          <label for="targetInput">Target Bar (%)</label>
-          <input id="targetInput" type="number" min="1" max="100" value="85">
-        </div>
-        <div>
-          <label for="confInput">Confidence</label>
-          <select id="confInput">
-            <option value="1.6449">90% (z = 1.64)</option>
-            <option value="1.96" selected>95% (z = 1.96)</option>
-            <option value="2.5758">99% (z = 2.58)</option>
-          </select>
+    <div class="readout">
+      <div class="readout-cell">
+        <div class="readout-key">Observed (k/n)</div>
+        <div class="readout-val" id="obsRate">90.0%</div>
+      </div>
+      <div class="readout-cell">
+        <div class="readout-key">Lower Bound</div>
+        <div class="readout-val accent" id="lowBound">69.9%</div>
+      </div>
+      <div class="readout-cell">
+        <div class="readout-key">Upper Bound</div>
+        <div class="readout-val" id="highBound">97.2%</div>
+      </div>
+    </div>
+
+    <div class="axis-wrap">
+      <div class="axis-track">
+        <div class="axis-band" id="barInterval"></div>
+        <div class="axis-point" id="barPoint" title="Observed pass rate"></div>
+        <div class="axis-target" id="barTarget" title="Target bar">
+          <span class="axis-target-label" id="targetLabel">Target 85%</span>
         </div>
       </div>
+      <div class="axis-ticks">
+        <span>0%</span>
+        <span>25%</span>
+        <span>50%</span>
+        <span>75%</span>
+        <span>100%</span>
+      </div>
+    </div>
 
-      <div class="stats-row">
-        <div class="stat-box">
-          <div class="stat-label">Observed Rate</div>
-          <div class="stat-value" id="obsRate">90.0%</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">Lower Bound</div>
-          <div class="stat-value primary" id="lowBound">69.9%</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">Upper Bound</div>
-          <div class="stat-value" id="highBound">96.8%</div>
-        </div>
+    <div class="verdict hold" id="verdictBox">
+      <span class="verdict-tag" id="verdictPill">[HOLD]</span>
+      <span id="verdictText">Observed 90.0% looks above 85%, but the lower bound is 69.9%.</span>
+    </div>
+  </section>
+
+  <!-- Lower 2-Column Section -->
+  <div class="two-col">
+
+    <!-- pass@k vs pass^k -->
+    <section>
+      <div class="section-head">
+        <h2>pass@k vs. pass^k</h2>
+        <span class="formula-note">1 − (1−p)^k vs. p^k</span>
       </div>
 
-      <div class="bar-wrap">
-        <div class="bar-track">
-          <div class="bar-interval" id="barInterval"></div>
-          <div class="bar-point" id="barPoint" title="Observed pass rate"></div>
-          <div class="bar-target" id="barTarget" title="Target bar"></div>
-        </div>
-        <div class="bar-legend">
-          <span>0%</span>
-          <span>Red line = Target Bar • Blue band = Confidence Interval</span>
-          <span>100%</span>
-        </div>
-      </div>
-
-      <div class="verdict hold" id="verdictBox">
-        <span class="verdict-pill" id="verdictPill">HOLD</span>
-        <span id="verdictText">Observed 90.0% looks above 85%, but the lower bound is 69.9% — target not yet demonstrated.</span>
-      </div>
-    </section>
-
-    <!-- Card 2: pass@k vs pass^k -->
-    <section class="card">
-      <h2>2. pass@k vs. pass^k (And Multi-Step Decay)</h2>
-      <p class="card-desc">Retryable UX (<code>pass@k</code>) vs. all-must-succeed / k-step chains (<code>pass^k</code>).</p>
-
-      <div class="inputs">
+      <div class="controls controls-2">
         <div>
-          <label for="pStepInput">Step / Attempt Rate (%)</label>
+          <label for="pStepInput">Step / Attempt p (%)</label>
           <input id="pStepInput" type="number" min="1" max="100" value="80">
         </div>
         <div>
@@ -423,34 +521,32 @@
         </div>
       </div>
 
-      <div class="compare-bars">
-        <div>
-          <div class="mini-bar-header">
-            <span>pass@k (at least 1 of k succeeds)</span>
-            <span id="passAtKVal">99.2%</span>
+      <div class="metric-list">
+        <div class="metric-row">
+          <div>
+            <strong>pass@k</strong>
+            <span class="metric-sub">At least 1 of k succeeds (retryable UX)</span>
           </div>
-          <div class="mini-track">
-            <div class="mini-fill" id="passAtKBar" style="width:99.2%; background:#2563eb;"></div>
-          </div>
+          <span class="val" id="passAtKVal">99.2%</span>
         </div>
-        <div>
-          <div class="mini-bar-header">
-            <span>pass^k (all k steps/attempts succeed)</span>
-            <span id="passPowKVal">51.2%</span>
+        <div class="metric-row">
+          <div>
+            <strong>pass^k</strong>
+            <span class="metric-sub">All k succeed (multi-step / customer-facing)</span>
           </div>
-          <div class="mini-track">
-            <div class="mini-fill" id="passPowKBar" style="width:51.2%; background:#d97706;"></div>
-          </div>
+          <span class="val" id="passPowKVal">51.2%</span>
         </div>
       </div>
     </section>
 
-    <!-- Card 3: Sample Size Planner -->
-    <section class="card">
-      <h2>3. Sample Size Planner</h2>
-      <p class="card-desc">How many runs you need for interval precision or A/B version comparison.</p>
+    <!-- Sample Size Planner -->
+    <section>
+      <div class="section-head">
+        <h2>Sample Size Planner</h2>
+        <span class="formula-note">80% power, α = 0.05</span>
+      </div>
 
-      <div class="inputs">
+      <div class="controls controls-3">
         <div>
           <label for="hwInput">Half-Width (±%)</label>
           <input id="hwInput" type="number" min="1" max="40" value="10">
@@ -460,19 +556,25 @@
           <input id="p1Input" type="number" min="1" max="99" value="80">
         </div>
         <div>
-          <label for="p2Input">Candidate p2 (%)</label>
+          <label for="p2Input">Target p2 (%)</label>
           <input id="p2Input" type="number" min="1" max="99" value="90">
         </div>
       </div>
 
-      <div class="stats-row" style="grid-template-columns: 1fr 1fr; margin-bottom: 0;">
-        <div class="stat-box">
-          <div class="stat-label">Runs for ±Width (p=0.5)</div>
-          <div class="stat-value primary" id="runsHalfWidthVal">97</div>
+      <div class="metric-list">
+        <div class="metric-row">
+          <div>
+            <strong>runsForHalfWidth</strong>
+            <span class="metric-sub">Worst-case p = 0.50</span>
+          </div>
+          <span class="val" id="runsHalfWidthVal">97</span>
         </div>
-        <div class="stat-box">
-          <div class="stat-label">Runs / Version (80% Power)</div>
-          <div class="stat-value" id="runsPerVersionVal">197</div>
+        <div class="metric-row">
+          <div>
+            <strong>runsPerVersion</strong>
+            <span class="metric-sub">Independent runs per version (p1 → p2)</span>
+          </div>
+          <span class="val" id="runsPerVersionVal">197</span>
         </div>
       </div>
     </section>
@@ -480,8 +582,8 @@
   </div>
 
   <footer>
-    <span>Part of <strong>The Production Agent Testing Kit</strong> • Pure client-side math, zero network calls.</span>
-    <a href="https://gumroad.com/l/agent-testing-kit" target="_blank" rel="noopener">Get the Full TypeScript Harness &amp; Playbook →</a>
+    <span>Client-side only • Matches <code>src/statistics.ts</code></span>
+    <a href="https://drinupages.gumroad.com/l/agent-preflight-checklist" target="_blank" rel="noopener">Get the 10-Point Production Pre-Flight Checklist →</a>
   </footer>
 </div>
 
@@ -501,8 +603,7 @@
   }
 
   function runsForHalfWidth(halfWidth, z) {
-    const p = 0.5;
-    return Math.ceil((z * z * p * (1 - p)) / (halfWidth * halfWidth));
+    return Math.ceil((z * z * 0.25) / (halfWidth * halfWidth));
   }
 
   function runsPerVersion(p1, p2) {
@@ -513,14 +614,22 @@
     return Math.ceil(((zAlpha + zBeta) ** 2 * variance) / (p1 - p2) ** 2);
   }
 
-  function applyPreset(k, n, target) {
+  function clearActivePresets() {
+    document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+  }
+
+  function applyPreset(k, n, target, btn) {
     document.getElementById('kInput').value = k;
     document.getElementById('nInput').value = n;
     document.getElementById('targetInput').value = target;
-    updateAll();
+    clearActivePresets();
+    if (btn) btn.classList.add('active');
+    updateAll(false);
   }
 
-  function updateAll() {
+  function updateAll(manualEdit = true) {
+    if (manualEdit) clearActivePresets();
+
     const n = Math.max(1, parseInt(document.getElementById('nInput').value || '1', 10));
     let k = Math.max(0, parseInt(document.getElementById('kInput').value || '0', 10));
     if (k > n) {
@@ -543,6 +652,7 @@
 
       document.getElementById('barPoint').style.left = (w.rate * 100) + '%';
       document.getElementById('barTarget').style.left = targetPct + '%';
+      document.getElementById('targetLabel').textContent = 'Target ' + targetPct + '%';
 
       const verdictBox = document.getElementById('verdictBox');
       const verdictPill = document.getElementById('verdictPill');
@@ -550,29 +660,23 @@
 
       if (w.low >= target) {
         verdictBox.className = 'verdict ship';
-        verdictPill.textContent = 'SHIP';
+        verdictPill.textContent = '[SHIP]';
         verdictText.textContent = `Lower bound (${(w.low * 100).toFixed(1)}%) clears your ${targetPct}% target bar.`;
       } else {
         verdictBox.className = 'verdict hold';
-        verdictPill.textContent = 'HOLD';
+        verdictPill.textContent = '[HOLD]';
         verdictText.textContent =
           w.rate >= target
-            ? `Observed ${(w.rate * 100).toFixed(1)}% looks above ${targetPct}%, but lower bound is ${(w.low * 100).toFixed(1)}% — need more runs or higher pass rate.`
+            ? `Observed ${(w.rate * 100).toFixed(1)}% looks above ${targetPct}%, but lower bound is ${(w.low * 100).toFixed(1)}% — not yet demonstrated.`
             : `Lower bound (${(w.low * 100).toFixed(1)}%) is below your ${targetPct}% target bar.`;
       }
     }
 
-    // pass@k vs pass^k
     const pStep = Math.min(1, Math.max(0.01, parseFloat(document.getElementById('pStepInput').value || '80') / 100));
     const kSteps = Math.max(1, parseInt(document.getElementById('kAttemptsInput').value || '3', 10));
-    const pAtK = 1 - Math.pow(1 - pStep, kSteps);
-    const pPowK = Math.pow(pStep, kSteps);
-    document.getElementById('passAtKVal').textContent = (pAtK * 100).toFixed(1) + '%';
-    document.getElementById('passAtKBar').style.width = (pAtK * 100) + '%';
-    document.getElementById('passPowKVal').textContent = (pPowK * 100).toFixed(1) + '%';
-    document.getElementById('passPowKBar').style.width = (pPowK * 100) + '%';
+    document.getElementById('passAtKVal').textContent = ((1 - Math.pow(1 - pStep, kSteps)) * 100).toFixed(1) + '%';
+    document.getElementById('passPowKVal').textContent = (Math.pow(pStep, kSteps) * 100).toFixed(1) + '%';
 
-    // Sample size planner
     const hw = Math.min(0.4, Math.max(0.01, parseFloat(document.getElementById('hwInput').value || '10') / 100));
     document.getElementById('runsHalfWidthVal').textContent = runsForHalfWidth(hw, z).toLocaleString();
 
@@ -583,11 +687,11 @@
   }
 
   document.querySelectorAll('input, select').forEach((el) => {
-    el.addEventListener('input', updateAll);
-    el.addEventListener('change', updateAll);
+    el.addEventListener('input', () => updateAll(true));
+    el.addEventListener('change', () => updateAll(true));
   });
 
-  updateAll();
+  updateAll(false);
 </script>
 </body>
 </html>
