@@ -346,7 +346,7 @@
         <p>A practitioner’s safety &amp; trajectory audit before granting agents live API or database write access.</p>
       </div>
       <div class="header-meta">
-        Version 1.1 • Field-Tested Standards<br>
+        Version 1.2 • Field-Tested Standards<br>
         <span class="blocker-rule">FAIL ANY BLOCKER = DO NOT SHIP</span>
       </div>
     </div>
@@ -360,8 +360,8 @@
         <div class="check-item">
           <div class="box"></div>
           <div class="check-text">
-            <div class="check-title">1. Idempotency &amp; Read-Back on Writes <span class="pill-blocker">Blocker</span></div>
-            <div class="check-desc">State-modifying tools pass client UUID idempotency keys. Timed-out writes are treated as <code>unknown</code> and require a read-back check before any retry—preventing duplicate orders or charges.</div>
+            <div class="check-title">1. Idempotency (No Timestamps) &amp; Read-Back <span class="pill-blocker">Blocker</span></div>
+            <div class="check-desc">Write tools reuse one idempotency key per intent (no attempt timestamp). Timed-out writes stay <code>unknown</code> until a read-back confirms state—preventing duplicate orders.</div>
           </div>
         </div>
 
@@ -389,8 +389,8 @@
         <div class="check-item">
           <div class="box"></div>
           <div class="check-text">
-            <div class="check-title">4. HTTP 200 Empty-Payload Audit <span class="pill-blocker">Blocker</span></div>
-            <div class="check-desc">Tools return explicit status (<code>ok | empty | error | unknown</code>). Tested against 403, 500, and empty <code>[]</code>/<code>{}</code> payloads so the agent escalates instead of fabricating data.</div>
+            <div class="check-title">4. End-State Confirmation &amp; Empty-Payload Audit <span class="pill-blocker">Blocker</span></div>
+            <div class="check-desc">Tools return explicit status (<code>ok | empty | error | unknown</code>). Confirm effects via deterministic state artifacts (DB rows, file diffs) using fault-injection stubs—never trust <code>200 OK</code> + <code>[]</code>.</div>
           </div>
         </div>
 
@@ -418,16 +418,16 @@
         <div class="check-item">
           <div class="box"></div>
           <div class="check-text">
-            <div class="check-title">7. Multi-Run Statistical Sampling (N ≥ 3)</div>
-            <div class="check-desc">Capability suites run at least 3–5 times with model IDs recorded. Release gates compare the <strong>95% Wilson lower bound</strong> against target—never trusting a single green run.</div>
+            <div class="check-title">7. Sequential Sampling &amp; Flakiness Smoke Gate (N ≥ 3)</div>
+            <div class="check-desc">Use sequential stopping (stop at <code>3/3</code> or <code>0/3</code>; expand to <code>8–10</code> if mixed). Treat N=3–5 as a flakiness detector, and gate releases on the <strong>95% Wilson lower bound</strong> or Newcombe v1-vs-v2 diff.</div>
           </div>
         </div>
 
         <div class="check-item">
           <div class="box"></div>
           <div class="check-text">
-            <div class="check-title">8. Anchor Non-Regression Gate <span class="pill-blocker">Blocker</span></div>
-            <div class="check-desc">A curated set of 20+ high-stakes customer scenarios must pass 100%. Prompt or model swaps cannot introduce regressions on core business invariants.</div>
+            <div class="check-title">8. Per-Case Anchor Prohibition <span class="pill-blocker">Blocker</span></div>
+            <div class="check-desc">Enforce “no previously passing anchor case may fail” across 20+ core scenarios—never let a suite-level average hide a broken anchor inside a noise band.</div>
           </div>
         </div>
       </div>
@@ -439,8 +439,8 @@
         <div class="check-item">
           <div class="box"></div>
           <div class="check-text">
-            <div class="check-title">9. Trajectory Sequence Verification</div>
-            <div class="check-desc">CI asserts on intermediate tool trajectories (e.g. <code>search → validate → execute</code>) and final state grounding—catching “Right Answer, Wrong Path” flukes.</div>
+            <div class="check-title">9. Cassette Replay &amp; Trajectory Verification</div>
+            <div class="check-desc">Record tool responses once (cassette style) to isolate model variance from sandbox variance, and assert on intermediate trajectories (<code>search → validate → execute</code>) + end-state diffs.</div>
           </div>
         </div>
 
@@ -459,7 +459,7 @@
     <div class="reference-strip">
       <div class="strip-header">
         <span class="strip-title">Quick Reference: Why “1/1 Passed” Is Not Enough (95% Wilson Lower Bound)</span>
-        <span class="strip-sub">Gate releases on the lower bound, not the observed average</span>
+        <span class="strip-sub">Interactive calculator: <a href="https://benkoa.github.io/ai-toolkit-evaluation/wilson-calculator.html" style="color:#1d4ed8;text-decoration:none;font-weight:700;">benkoa.github.io/ai-toolkit-evaluation/wilson-calculator.html</a></span>
       </div>
       <table class="wilson-table">
         <thead>
@@ -531,7 +531,7 @@
       <div class="cta-title">Automate all 10 gates with The Production Agent Testing Kit</div>
       <div class="cta-desc">Drop-in TypeScript trajectory harness • 1-click failure ingestion • Wilson stats helpers • GitHub Actions CI recipes</div>
     </div>
-    <a class="cta-button" href="https://gumroad.com/l/agent-testing-kit">gumroad.com/l/agent-testing-kit →</a>
+    <a class="cta-button" href="https://drinupages.gumroad.com/l/agent-testing-kit">drinupages.gumroad.com →</a>
   </div>
 
 </body>
