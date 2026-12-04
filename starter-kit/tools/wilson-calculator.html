@@ -1,697 +1,600 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Agent Pass-Rate &amp; Wilson Interval Calculator</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Agent Pass-Rate &amp; Wilson Interval Calculator · v2.0</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
-  :root {
-    --bg: #ffffff;
-    --surface: #f7f7f5;
-    --ink: #141413;
-    --ink-2: #52524e;
-    --ink-3: #85857e;
-    --line: #e4e4e0;
-    --line-strong: #c8c8c2;
-    --accent: #1d4ed8;
-    --ship: #15803d;
-    --ship-bg: #f0fdf4;
-    --hold: #b91c1c;
-    --hold-bg: #fef2f2;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+:root{
+  --bg:#f5f7fa;--surface:#ffffff;--surface2:#f0f3f8;--border:#dde2ea;--text:#0d1424;--muted:#5a6578;
+  --accent:#2563eb;--accent-soft:rgba(37,99,235,.12);--ok:#059669;--warn:#c2740a;--bad:#d92d3a;
+  --grid:rgba(13,20,36,.045);--glow:rgba(37,99,235,.10);
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#080b10;--surface:#0f141b;--surface2:#151b24;--border:#222b38;--text:#e8eef6;--muted:#8794a7;
+    --accent:#4da3ff;--accent-soft:rgba(77,163,255,.14);--ok:#34d399;--warn:#fbbf24;--bad:#ff6b6b;
+    --grid:rgba(160,190,230,.045);--glow:rgba(77,163,255,.12);color-scheme:dark;
   }
-
-  * { box-sizing: border-box; }
-
-  body {
-    font-family: var(--sans);
-    background: var(--bg);
-    color: var(--ink);
-    margin: 0;
-    padding: 0;
-    line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-  }
-
-  .wrap {
-    max-width: 880px;
-    margin: 0 auto;
-    padding: 40px 24px 64px;
-  }
-
-  /* Top bar */
-  header {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 12px;
-    padding-bottom: 18px;
-    border-bottom: 1px solid var(--ink);
-    margin-bottom: 24px;
-  }
-
-  h1 {
-    font-size: 20px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    margin: 0;
-  }
-
-  .top-link {
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--ink-2);
-    text-decoration: none;
-    border-bottom: 1px solid var(--line-strong);
-    padding-bottom: 1px;
-  }
-
-  .top-link:hover {
-    color: var(--ink);
-    border-bottom-color: var(--ink);
-  }
-
-  .lead {
-    font-size: 14px;
-    color: var(--ink-2);
-    margin: 0 0 20px 0;
-    max-width: 660px;
-  }
-
-  /* Preset strip */
-  .presets {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 28px;
-  }
-
-  .presets-label {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--ink-3);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    margin-right: 6px;
-  }
-
-  .preset-btn {
-    font-family: var(--mono);
-    font-size: 12px;
-    background: var(--bg);
-    color: var(--ink-2);
-    border: 1px solid var(--line);
-    border-radius: 3px;
-    padding: 4px 10px;
-    cursor: pointer;
-    transition: all 0.12s ease;
-  }
-
-  .preset-btn:hover {
-    border-color: var(--ink);
-    color: var(--ink);
-  }
-
-  .preset-btn.active {
-    background: var(--ink);
-    color: #fff;
-    border-color: var(--ink);
-  }
-
-  /* Sections */
-  section {
-    padding: 24px 0;
-    border-top: 1px solid var(--line);
-  }
-
-  .section-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 16px;
-  }
-
-  h2 {
-    font-size: 15px;
-    font-weight: 700;
-    margin: 0;
-    letter-spacing: -0.01em;
-  }
-
-  .formula-note {
-    font-family: var(--mono);
-    font-size: 11.5px;
-    color: var(--ink-3);
-  }
-
-  /* Controls */
-  .controls {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 20px;
-    align-items: end;
-  }
-
-  .controls-3 {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .controls-2 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  @media (max-width: 640px) {
-    .controls, .controls-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  }
-
-  label {
-    display: block;
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--ink-2);
-    margin-bottom: 5px;
-  }
-
-  input, select {
-    width: 100%;
-    font-family: var(--mono);
-    font-size: 14px;
-    font-variant-numeric: tabular-nums;
-    color: var(--ink);
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 3px;
-    padding: 7px 10px;
-  }
-
-  input:focus, select:focus {
-    outline: none;
-    background: #fff;
-    border-color: var(--ink);
-  }
-
-  /* Readout table */
-  .readout {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    border: 1px solid var(--line);
-    border-radius: 3px;
-    background: var(--surface);
-    margin-bottom: 20px;
-  }
-
-  .readout-cell {
-    padding: 12px 14px;
-    border-right: 1px solid var(--line);
-  }
-
-  .readout-cell:last-child {
-    border-right: none;
-  }
-
-  .readout-key {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--ink-3);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
-
-  .readout-val {
-    font-family: var(--mono);
-    font-size: 22px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-    margin-top: 2px;
-  }
-
-  .readout-val.accent {
-    color: var(--accent);
-  }
-
-  /* Precision Axis Plot */
-  .axis-wrap {
-    margin: 6px 0 20px;
-  }
-
-  .axis-track {
-    position: relative;
-    height: 28px;
-    border-bottom: 1px solid var(--line-strong);
-  }
-
-  .axis-band {
-    position: absolute;
-    bottom: 6px;
-    height: 10px;
-    background: rgba(29, 78, 216, 0.16);
-    border-left: 2px solid var(--accent);
-    border-right: 2px solid var(--accent);
-    transition: left 0.15s, width 0.15s;
-  }
-
-  .axis-band::after {
-    content: "";
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: 4px;
-    height: 2px;
-    background: var(--accent);
-  }
-
-  .axis-point {
-    position: absolute;
-    bottom: 7px;
-    width: 8px;
-    height: 8px;
-    background: var(--ink);
-    border-radius: 50%;
-    transform: translateX(-50%);
-    transition: left 0.15s;
-  }
-
-  .axis-target {
-    position: absolute;
-    bottom: 0;
-    height: 26px;
-    width: 0;
-    border-left: 1.5px dashed var(--hold);
-    transform: translateX(-50%);
-    transition: left 0.15s;
-  }
-
-  .axis-target-label {
-    position: absolute;
-    top: -14px;
-    left: 4px;
-    font-family: var(--mono);
-    font-size: 10px;
-    color: var(--hold);
-    white-space: nowrap;
-  }
-
-  .axis-ticks {
-    display: flex;
-    justify-content: space-between;
-    font-family: var(--mono);
-    font-size: 10.5px;
-    color: var(--ink-3);
-    margin-top: 4px;
-  }
-
-  /* Verdict */
-  .verdict {
-    display: flex;
-    align-items: baseline;
-    gap: 12px;
-    padding: 11px 14px;
-    border: 1px solid var(--line);
-    border-left-width: 3px;
-    border-radius: 3px;
-    font-size: 13.5px;
-  }
-
-  .verdict.ship {
-    background: var(--ship-bg);
-    border-color: #bbf7d0;
-    border-left-color: var(--ship);
-    color: #14532d;
-  }
-
-  .verdict.hold {
-    background: var(--hold-bg);
-    border-color: #fecaca;
-    border-left-color: var(--hold);
-    color: #7f1d1d;
-  }
-
-  .verdict-tag {
-    font-family: var(--mono);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    flex-shrink: 0;
-  }
-
-  /* Lower two-column grid */
-  .two-col {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 36px;
-    border-top: 1px solid var(--line);
-    padding-top: 24px;
-  }
-
-  .two-col section {
-    border-top: none;
-    padding: 0;
-  }
-
-  @media (max-width: 720px) {
-    .two-col { grid-template-columns: 1fr; gap: 28px; }
-  }
-
-  .metric-list {
-    border-top: 1px solid var(--line);
-  }
-
-  .metric-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    padding: 10px 0;
-    border-bottom: 1px solid var(--line);
-    font-size: 13.5px;
-  }
-
-  .metric-row .val {
-    font-family: var(--mono);
-    font-size: 16px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .metric-sub {
-    display: block;
-    font-size: 12px;
-    color: var(--ink-3);
-  }
-
-  footer {
-    margin-top: 36px;
-    padding-top: 16px;
-    border-top: 1px solid var(--line);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 12px;
-    font-size: 12.5px;
-    color: var(--ink-3);
-  }
-
-  footer a {
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--ink);
-    text-decoration: none;
-    border-bottom: 1px solid var(--line-strong);
-    padding-bottom: 1px;
-  }
-
-  footer a:hover {
-    border-bottom-color: var(--ink);
-  }
+}
+:root[data-theme="dark"]{
+  --bg:#080b10;--surface:#0f141b;--surface2:#151b24;--border:#222b38;--text:#e8eef6;--muted:#8794a7;
+  --accent:#4da3ff;--accent-soft:rgba(77,163,255,.14);--ok:#34d399;--warn:#fbbf24;--bad:#ff6b6b;
+  --grid:rgba(160,190,230,.045);--glow:rgba(77,163,255,.12);color-scheme:dark;
+}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:15px;line-height:1.5;
+  background-image:radial-gradient(ellipse 70% 40% at 50% -5%,var(--glow),transparent),
+  linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);
+  background-size:auto,32px 32px,32px 32px;background-attachment:fixed}
+.wrap{max-width:1060px;margin:0 auto;padding:40px 20px 56px}
+header{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;justify-content:space-between;margin-bottom:26px}
+.eyebrow{font-family:var(--mono);font-size:12px;color:var(--accent);letter-spacing:.08em;text-transform:uppercase;display:flex;align-items:center;gap:8px}
+.eyebrow i{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px var(--accent-soft)}
+h1{font-size:clamp(26px,4vw,38px);line-height:1.12;margin:10px 0 10px;letter-spacing:-.025em;font-weight:700}
+.lede{color:var(--muted);max-width:650px;margin:0}
+.lede code{font-family:var(--mono);font-size:.88em;color:var(--text);background:var(--surface2);border:1px solid var(--border);padding:1px 6px;border-radius:5px}
+.hdr-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cta,.icon-btn{font-family:var(--mono);font-size:12.5px;color:var(--text);text-decoration:none;border:1px solid var(--border);background:var(--surface);
+  padding:9px 14px;border-radius:8px;white-space:nowrap;transition:border-color .15s,color .15s;cursor:pointer}
+.icon-btn{color:var(--muted);padding:9px 12px}
+.cta:hover,.icon-btn:hover{border-color:var(--accent);color:var(--accent)}
+.presets{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:18px}
+.presets span{font-family:var(--mono);font-size:12px;color:var(--muted);margin-right:4px}
+.chip{font-family:var(--mono);font-size:13px;background:var(--surface);color:var(--text);border:1px solid var(--border);padding:6px 12px;border-radius:999px;cursor:pointer;transition:all .15s}
+.chip:hover{border-color:var(--accent)}
+.chip.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:22px;position:relative;overflow:hidden}
+.card.full{grid-column:1/-1}
+.card::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,var(--accent),transparent 70%);opacity:.7}
+.ch{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 14px;margin-bottom:18px}
+.ch-left{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+h2{font-size:16px;margin:0;font-weight:600;letter-spacing:-.01em}
+.sig{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.cols{display:grid;grid-template-columns:minmax(0,285px) minmax(0,1fr);gap:28px}
+label,.lbl{display:block;font-family:var(--mono);font-size:11.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.field{margin-bottom:14px}
+input[type=number],input[type=text]{width:100%;font-family:var(--mono);font-size:15.5px;font-weight:500;color:var(--text);background:var(--surface2);
+  border:1px solid var(--border);border-radius:8px;padding:9px 12px;outline:none;transition:border-color .15s,box-shadow .15s}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:3px;gap:3px}
+.seg.seg2{grid-template-columns:repeat(2,1fr)}
+.seg button{font-family:var(--mono);font-size:12px;color:var(--muted);background:transparent;border:0;border-radius:6px;padding:7px 8px;cursor:pointer;white-space:nowrap}
+.seg button.on{background:var(--surface);color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:20px}
+.stat{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+.stat .v{font-family:var(--mono);font-size:clamp(19px,2.8vw,26px);font-weight:700;letter-spacing:-.02em;margin-top:2px}
+.stat.lo .v{color:var(--accent)}
+.gauge{position:relative;height:74px;margin:6px 4px 0}
+.track{position:absolute;left:0;right:0;top:34px;height:10px;border-radius:6px;background:var(--surface2);border:1px solid var(--border)}
+.rng{position:absolute;top:34px;height:10px;border-radius:6px;background:var(--accent);opacity:.85;transition:left .25s,width .25s,background .25s}
+.dot{position:absolute;top:30px;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:var(--surface);border:3px solid var(--text);transition:left .25s}
+.tgt{position:absolute;top:14px;bottom:10px;width:0;border-left:2px dashed var(--warn);transition:left .25s}
+.tgt b{position:absolute;top:-16px;left:6px;font:500 11px var(--mono);color:var(--warn);white-space:nowrap}
+.ticks{position:absolute;left:0;right:0;bottom:-6px;display:flex;justify-content:space-between;font:11px var(--mono);color:var(--muted)}
+.verdict{margin-top:26px;display:flex;gap:12px;align-items:flex-start;padding:13px 15px;border-radius:10px;border:1px solid;font-size:14px}
+.verdict .tag{font-family:var(--mono);font-weight:700;font-size:11.5px;letter-spacing:.06em;padding:3px 9px;border-radius:5px;color:#fff;flex:none;margin-top:2px}
+.verdict.ok{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 9%,transparent)}.verdict.ok .tag{background:var(--ok)}
+.verdict.hold{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 9%,transparent)}.verdict.hold .tag{background:var(--warn)}
+.verdict.fail{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 9%,transparent)}.verdict.fail .tag{background:var(--bad)}
+.note-line{margin-top:10px;font-family:var(--mono);font-size:12px;color:var(--muted);padding:9px 12px;border-radius:8px;background:var(--surface2);border:1px solid var(--border)}
+.note-line.warn{border-color:var(--warn);color:var(--warn);background:color-mix(in srgb,var(--warn) 8%,transparent)}
+.actions-bar{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+.act-btn{font-family:var(--mono);font-size:12px;color:var(--text);background:var(--surface2);border:1px solid var(--border);
+  border-radius:7px;padding:7px 12px;cursor:pointer;transition:border-color .15s,color .15s,background .15s}
+.act-btn:hover{border-color:var(--accent);color:var(--accent)}
+.act-btn.copied{border-color:var(--ok);color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+.bar{margin-bottom:16px}
+.bar .t{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:6px}
+.bar .t strong{font-family:var(--mono);font-size:13px}
+.bar .t small{color:var(--muted);font-size:12.5px;flex:1;margin-left:2px}
+.bar .t .n{font-family:var(--mono);font-size:22px;font-weight:700}
+.meter{height:8px;border-radius:5px;background:var(--surface2);border:1px solid var(--border);overflow:hidden}
+.meter i{display:block;height:100%;background:var(--accent);transition:width .25s}
+.meter.b i{background:var(--warn)}
+.big{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:12px 0;border-top:1px solid var(--border)}
+.big:first-of-type{border-top:0;padding-top:4px}
+.big strong{font-family:var(--mono);font-size:13px;display:block}
+.big small{color:var(--muted);font-size:12.5px}
+.big .n{font-family:var(--mono);font-size:28px;font-weight:700;letter-spacing:-.03em;color:var(--accent);text-align:right}
+.big .cost{display:block;font-family:var(--mono);font-size:11.5px;color:var(--muted);font-weight:500}
+.curve-wrap{margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
+.curve-head{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--muted);margin-bottom:6px}
+svg.curve{width:100%;height:110px;display:block;overflow:visible}
+.hidden{display:none!important}
+footer{margin-top:26px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;font-family:var(--mono);font-size:12px;color:var(--muted)}
+footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration:underline}
+@media (max-width:780px){.grid{grid-template-columns:1fr}.cols{grid-template-columns:1fr;gap:18px}.stats{gap:8px}.wrap{padding:28px 16px 44px}}
 </style>
 </head>
 <body>
-
 <div class="wrap">
-  <header>
-    <h1>Agent Pass-Rate &amp; Wilson Interval Calculator</h1>
-    <a class="top-link" href="https://drinupages.gumroad.com/l/agent-preflight-checklist" target="_blank" rel="noopener">10-Point Pre-Flight Checklist →</a>
-  </header>
-
-  <p class="lead">
-    Observed pass rates over small eval suites are noisy. Gate releases on the lower bound of the Wilson score interval, separate <code>pass@k</code> from <code>pass^k</code>, and size your CI runs before shipping.
-  </p>
-
-  <div class="presets">
-    <span class="presets-label">Presets:</span>
-    <button class="preset-btn" data-k="1" data-n="1" onclick="applyPreset(1, 1, 85, this)">1/1</button>
-    <button class="preset-btn" data-k="3" data-n="3" onclick="applyPreset(3, 3, 85, this)">3/3</button>
-    <button class="preset-btn" data-k="5" data-n="5" onclick="applyPreset(5, 5, 85, this)">5/5</button>
-    <button class="preset-btn active" data-k="18" data-n="20" onclick="applyPreset(18, 20, 85, this)">18/20</button>
-    <button class="preset-btn" data-k="57" data-n="60" onclick="applyPreset(57, 60, 85, this)">57/60</button>
+<header>
+  <div>
+    <div class="eyebrow"><i></i>Eval statistics · v2.0</div>
+    <h1>Agent Pass-Rate &amp;<br>Wilson Interval Calculator</h1>
+    <p class="lede">Gate releases on the lower bound of the Wilson or Clopper-Pearson interval, compare <code>v1 vs v2</code> head-to-head with Newcombe’s method, plan multi-step reliability, and budget CI token spend.</p>
   </div>
+  <div class="hdr-actions">
+    <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle color theme">☀ Light</button>
+    <a class="cta" href="https://drinupages.gumroad.com/l/agent-preflight-checklist" target="_blank" rel="noopener">10-Point Pre-Flight Checklist →</a>
+  </div>
+</header>
 
-  <!-- Section 1: Wilson Interval -->
-  <section>
-    <div class="section-head">
-      <h2>Wilson Score Interval &amp; Release Gate</h2>
-      <span class="formula-note">clearsTarget(k, n, target)</span>
-    </div>
+<div class="presets" id="presets"><span>presets</span></div>
 
-    <div class="controls">
-      <div>
-        <label for="kInput">Passes (k)</label>
-        <input id="kInput" type="number" min="0" value="18">
+<div class="grid">
+  <!-- Card 1: Release Gate / Head-to-Head Compare -->
+  <section class="card full">
+    <div class="ch">
+      <div class="ch-left">
+        <h2 id="c1Title">Wilson Score Interval &amp; Release Gate</h2>
+        <span class="sig" id="c1Sig">clearsTarget(k, n, target)</span>
       </div>
-      <div>
-        <label for="nInput">Total Runs (n)</label>
-        <input id="nInput" type="number" min="1" value="20">
-      </div>
-      <div>
-        <label for="targetInput">Target Bar (%)</label>
-        <input id="targetInput" type="number" min="1" max="100" value="85">
-      </div>
-      <div>
-        <label for="confInput">Confidence</label>
-        <select id="confInput">
-          <option value="1.6449">90% (z = 1.64)</option>
-          <option value="1.96" selected>95% (z = 1.96)</option>
-          <option value="2.5758">99% (z = 2.58)</option>
-        </select>
+      <div class="seg seg2" id="gateMode" style="min-width:250px">
+        <button data-mode="single" class="on">Single Version</button>
+        <button data-mode="compare">Compare v1 vs v2</button>
       </div>
     </div>
 
-    <div class="readout">
-      <div class="readout-cell">
-        <div class="readout-key">Observed (k/n)</div>
-        <div class="readout-val" id="obsRate">90.0%</div>
-      </div>
-      <div class="readout-cell">
-        <div class="readout-key">Lower Bound</div>
-        <div class="readout-val accent" id="lowBound">69.9%</div>
-      </div>
-      <div class="readout-cell">
-        <div class="readout-key">Upper Bound</div>
-        <div class="readout-val" id="highBound">97.2%</div>
-      </div>
-    </div>
+    <div class="cols">
+      <div>
+        <!-- Single inputs -->
+        <div id="singleInputs">
+          <div class="row2">
+            <div class="field"><label for="k">Passes (k)</label><input id="k" type="number" min="0" step="1" value="18"></div>
+            <div class="field"><label for="n">Total runs (n)</label><input id="n" type="number" min="1" step="1" value="20"></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label for="tg">Target bar (%)</label><input id="tg" type="number" min="0" max="100" step="1" value="85"></div>
+            <div class="field">
+              <div class="lbl">Interval Method</div>
+              <div class="seg seg2" id="methodSeg">
+                <button data-m="wilson" class="on">Wilson</button>
+                <button data-m="cp">Exact CP</button>
+              </div>
+            </div>
+          </div>
+        </div>
 
-    <div class="axis-wrap">
-      <div class="axis-track">
-        <div class="axis-band" id="barInterval"></div>
-        <div class="axis-point" id="barPoint" title="Observed pass rate"></div>
-        <div class="axis-target" id="barTarget" title="Target bar">
-          <span class="axis-target-label" id="targetLabel">Target 85%</span>
+        <!-- Compare v1 vs v2 inputs -->
+        <div id="compareInputs" class="hidden">
+          <div class="row2">
+            <div class="field"><label for="k1">v1 Passes (k1)</label><input id="k1" type="number" min="0" step="1" value="16"></div>
+            <div class="field"><label for="n1">v1 Runs (n1)</label><input id="n1" type="number" min="1" step="1" value="20"></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label for="k2">v2 Passes (k2)</label><input id="k2" type="number" min="0" step="1" value="19"></div>
+            <div class="field"><label for="n2">v2 Runs (n2)</label><input id="n2" type="number" min="1" step="1" value="20"></div>
+          </div>
+        </div>
+
+        <div class="lbl">Confidence</div>
+        <div class="seg" id="conf">
+          <button data-z="1.6449">90%</button><button data-z="1.96" class="on">95%</button><button data-z="2.5758">99%</button>
+        </div>
+        <div class="sig" id="zl" style="margin-top:8px">z = 1.96</div>
+      </div>
+
+      <div>
+        <div class="stats">
+          <div class="stat"><div class="lbl" id="s1Lbl">Observed (k/n)</div><div class="v" id="obs">—</div></div>
+          <div class="stat lo"><div class="lbl" id="s2Lbl">Lower bound</div><div class="v" id="lo">—</div></div>
+          <div class="stat"><div class="lbl" id="s3Lbl">Upper bound</div><div class="v" id="hi">—</div></div>
+        </div>
+
+        <div class="gauge">
+          <div class="track"></div><div class="rng" id="rng"></div><div class="tgt" id="tgt"><b id="tgl"></b></div><div class="dot" id="dot"></div>
+          <div class="ticks" id="gaugeTicks"><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div>
+        </div>
+
+        <div class="verdict hold" id="vd"><span class="tag" id="vt">HOLD</span><span id="vm"></span></div>
+        <div class="note-line hidden" id="nextStepNote"></div>
+        <div class="note-line warn hidden" id="edgeNote"></div>
+        <div class="note-line" id="corrNote">Note: Repeating the exact same prompt N times is correlated, not independent across tasks—diverse test cases matter as much as N.</div>
+
+        <div class="actions-bar">
+          <button class="act-btn" id="copyPrBtn" type="button">Copy as Markdown</button>
+          <button class="act-btn" id="copyLinkBtn" type="button">Copy Shareable Link</button>
         </div>
       </div>
-      <div class="axis-ticks">
-        <span>0%</span>
-        <span>25%</span>
-        <span>50%</span>
-        <span>75%</span>
-        <span>100%</span>
-      </div>
-    </div>
-
-    <div class="verdict hold" id="verdictBox">
-      <span class="verdict-tag" id="verdictPill">[HOLD]</span>
-      <span id="verdictText">Observed 90.0% looks above 85%, but the lower bound is 69.9%.</span>
     </div>
   </section>
 
-  <!-- Lower 2-Column Section -->
-  <div class="two-col">
-
-    <!-- pass@k vs pass^k -->
-    <section>
-      <div class="section-head">
-        <h2>pass@k vs. pass^k</h2>
-        <span class="formula-note">1 − (1−p)^k vs. p^k</span>
+  <!-- Card 2: pass@k vs pass^k (Forward, Reverse, Variable Steps) -->
+  <section class="card">
+    <div class="ch">
+      <div class="ch-left"><h2>Multi-Step &amp; pass@k / pass^k</h2></div>
+      <div class="seg" id="pkMode" style="min-width:210px">
+        <button data-pk="fwd" class="on">Forward</button>
+        <button data-pk="rev">Reverse</button>
+        <button data-pk="var">Steps</button>
       </div>
+    </div>
 
-      <div class="controls controls-2">
-        <div>
-          <label for="pStepInput">Step / Attempt p (%)</label>
-          <input id="pStepInput" type="number" min="1" max="100" value="80">
-        </div>
-        <div>
-          <label for="kAttemptsInput">Attempts / Steps (k)</label>
-          <input id="kAttemptsInput" type="number" min="1" max="50" value="3">
-        </div>
+    <div id="pkFwd">
+      <div class="row2">
+        <div class="field"><label for="p">Step / attempt p (%)</label><input id="p" type="number" min="0" max="100" step="0.1" value="80"></div>
+        <div class="field"><label for="kk">Attempts / steps (k)</label><input id="kk" type="number" min="1" step="1" value="3"></div>
       </div>
+      <div class="bar"><div class="t"><strong>pass@k</strong><small>At least 1 of k succeeds (retryable UX)</small><span class="n" id="pat">—</span></div><div class="meter"><i id="patb"></i></div></div>
+      <div class="bar" style="margin-bottom:0"><div class="t"><strong>pass^k</strong><small>All k succeed (multi-step / customer-facing)</small><span class="n" id="pak">—</span></div><div class="meter b"><i id="pakb"></i></div></div>
+    </div>
 
-      <div class="metric-list">
-        <div class="metric-row">
-          <div>
-            <strong>pass@k</strong>
-            <span class="metric-sub">At least 1 of k succeeds (retryable UX)</span>
-          </div>
-          <span class="val" id="passAtKVal">99.2%</span>
-        </div>
-        <div class="metric-row">
-          <div>
-            <strong>pass^k</strong>
-            <span class="metric-sub">All k succeed (multi-step / customer-facing)</span>
-          </div>
-          <span class="val" id="passPowKVal">51.2%</span>
-        </div>
+    <div id="pkRev" class="hidden">
+      <div class="row2">
+        <div class="field"><label for="e2eTarget">Target E2E (%)</label><input id="e2eTarget" type="number" min="1" max="99.9" step="0.5" value="95"></div>
+        <div class="field"><label for="revSteps">Chain Steps (k)</label><input id="revSteps" type="number" min="1" max="50" step="1" value="5"></div>
       </div>
-    </section>
-
-    <!-- Sample Size Planner -->
-    <section>
-      <div class="section-head">
-        <h2>Sample Size Planner</h2>
-        <span class="formula-note">80% power, α = 0.05</span>
+      <div class="big">
+        <div><strong>Required per-step rate</strong><small>p = target^(1/k) assuming independent steps</small></div>
+        <span class="n" id="revReq">—</span>
       </div>
+      <div class="note-line" id="revNote">To achieve 95% across 5 steps, each step must hit 98.98%.</div>
+    </div>
 
-      <div class="controls controls-3">
-        <div>
-          <label for="hwInput">Half-Width (±%)</label>
-          <input id="hwInput" type="number" min="1" max="40" value="10">
-        </div>
-        <div>
-          <label for="p1Input">Baseline p1 (%)</label>
-          <input id="p1Input" type="number" min="1" max="99" value="80">
-        </div>
-        <div>
-          <label for="p2Input">Target p2 (%)</label>
-          <input id="p2Input" type="number" min="1" max="99" value="90">
-        </div>
+    <div id="pkVar" class="hidden">
+      <div class="field"><label for="varSteps">Per-step pass rates (%, comma-separated)</label><input id="varSteps" type="text" value="99, 95, 92, 98"></div>
+      <div class="big">
+        <div><strong>End-to-end reliability</strong><small id="varCount">4 steps multiplied (∏ pᵢ)</small></div>
+        <span class="n" id="varRes">—</span>
       </div>
+      <div class="note-line warn" id="varWeakest">Weakest link: Step 3 (92.0%)</div>
+    </div>
+  </section>
 
-      <div class="metric-list">
-        <div class="metric-row">
-          <div>
-            <strong>runsForHalfWidth</strong>
-            <span class="metric-sub">Worst-case p = 0.50</span>
-          </div>
-          <span class="val" id="runsHalfWidthVal">97</span>
-        </div>
-        <div class="metric-row">
-          <div>
-            <strong>runsPerVersion</strong>
-            <span class="metric-sub">Independent runs per version (p1 → p2)</span>
-          </div>
-          <span class="val" id="runsPerVersionVal">197</span>
-        </div>
+  <!-- Card 3: Sample Size, Cost & Power Curve -->
+  <section class="card">
+    <div class="ch"><h2>Sample Size &amp; Cost Planner</h2><span class="sig">80% power, α = 0.05</span></div>
+    <div class="row2">
+      <div class="field"><label for="hw">Half-width (±%)</label><input id="hw" type="number" min="1" max="50" step="1" value="10"></div>
+      <div class="field"><label for="cost">Cost / run ($)</label><input id="cost" type="number" min="0" step="0.01" value="0.03"></div>
+    </div>
+    <div class="row2">
+      <div class="field"><label for="p1">Baseline p1 (%)</label><input id="p1" type="number" min="0" max="100" step="1" value="80"></div>
+      <div class="field"><label for="p2">Target p2 (%)</label><input id="p2" type="number" min="0" max="100" step="1" value="90"></div>
+    </div>
+    <div class="big">
+      <div><strong>runsForHalfWidth</strong><small>Worst-case p = 0.50</small></div>
+      <div style="text-align:right"><span class="n" id="r1">—</span><span class="cost" id="c1">—</span></div>
+    </div>
+    <div class="big">
+      <div><strong>runsPerVersion</strong><small>Independent runs / version (×2 total)</small></div>
+      <div style="text-align:right"><span class="n" id="r2">—</span><span class="cost" id="c2">—</span></div>
+    </div>
+    <div class="curve-wrap">
+      <div class="curve-head">
+        <span>Runs needed vs. true pass rate (±<span id="curveHw">10</span>% CI)</span>
+        <span id="curveCurN">Current n = 20</span>
       </div>
-    </section>
+      <svg class="curve" id="powerSvg" viewBox="0 0 360 110" preserveAspectRatio="none"></svg>
+    </div>
+  </section>
+</div>
 
-  </div>
-
-  <footer>
-    <span>Client-side only • Matches <code>src/statistics.ts</code></span>
-    <a href="https://drinupages.gumroad.com/l/agent-preflight-checklist" target="_blank" rel="noopener">Get the 10-Point Production Pre-Flight Checklist →</a>
-  </footer>
+<footer>
+  <span>Client-side only • <a href="https://github.com/BenkoA/ai-toolkit-evaluation/blob/main/starter-kit/src/statistics.ts" target="_blank" rel="noopener">src/statistics.ts</a></span>
+  <a href="https://drinupages.gumroad.com/l/agent-preflight-checklist" target="_blank" rel="noopener">Get the 10-Point Production Pre-Flight Checklist →</a>
+</footer>
 </div>
 
 <script>
-  function wilson(k, n, z) {
-    if (n <= 0 || k < 0 || k > n) return null;
-    const p = k / n;
-    const z2 = z * z;
-    const denom = 1 + z2 / n;
-    const center = (p + z2 / (2 * n)) / denom;
-    const half = (z * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n))) / denom;
-    return {
-      rate: p,
-      low: Math.max(0, center - half),
-      high: Math.min(1, center + half)
-    };
-  }
+(function(){
+  var $=function(id){return document.getElementById(id)};
+  var Z=1.96, ZA=1.96, ZB=0.8416, mode="single", method="wilson", pkM="fwd";
+  var presets=[[1,1],[3,3],[5,5],[18,20],[57,60]];
+  var pct=function(x,d){return isFinite(x)?(x*100).toFixed(d==null?1:d)+"%":"—"};
+  var num=function(id,min,max){var v=parseFloat($(id).value);if(!isFinite(v))return NaN;return Math.min(max,Math.max(min,v))};
 
-  function runsForHalfWidth(halfWidth, z) {
-    return Math.ceil((z * z * 0.25) / (halfWidth * halfWidth));
-  }
-
-  function runsPerVersion(p1, p2) {
-    if (Math.abs(p1 - p2) < 0.0001) return Infinity;
-    const zAlpha = 1.96;
-    const zBeta = 0.8416;
-    const variance = p1 * (1 - p1) + p2 * (1 - p2);
-    return Math.ceil(((zAlpha + zBeta) ** 2 * variance) / (p1 - p2) ** 2);
-  }
-
-  function clearActivePresets() {
-    document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
-  }
-
-  function applyPreset(k, n, target, btn) {
-    document.getElementById('kInput').value = k;
-    document.getElementById('nInput').value = n;
-    document.getElementById('targetInput').value = target;
-    clearActivePresets();
-    if (btn) btn.classList.add('active');
-    updateAll(false);
-  }
-
-  function updateAll(manualEdit = true) {
-    if (manualEdit) clearActivePresets();
-
-    const n = Math.max(1, parseInt(document.getElementById('nInput').value || '1', 10));
-    let k = Math.max(0, parseInt(document.getElementById('kInput').value || '0', 10));
-    if (k > n) {
-      k = n;
-      document.getElementById('kInput').value = k;
+  // Theme toggle
+  var root=document.documentElement;
+  function setTheme(t){
+    if(t==="light"||t==="dark"){
+      root.setAttribute("data-theme",t);localStorage.setItem("wilson_theme",t);
+      $("themeBtn").textContent=t==="dark"?"☾ Dark":"☀ Light";
+    }else{
+      root.removeAttribute("data-theme");localStorage.removeItem("wilson_theme");
+      var sysDark=window.matchMedia&&window.matchMedia("(prefers-color-scheme:dark)").matches;
+      $("themeBtn").textContent=sysDark?"☾ Dark":"☀ Light";
     }
-    const targetPct = Math.min(100, Math.max(1, parseFloat(document.getElementById('targetInput').value || '85')));
-    const target = targetPct / 100;
-    const z = parseFloat(document.getElementById('confInput').value);
+  }
+  setTheme(localStorage.getItem("wilson_theme"));
+  $("themeBtn").onclick=function(){
+    var cur=root.getAttribute("data-theme");
+    if(!cur){setTheme(window.matchMedia&&window.matchMedia("(prefers-color-scheme:dark)").matches?"light":"dark")}
+    else{setTheme(cur==="dark"?"light":"dark")}
+  };
 
-    const w = wilson(k, n, z);
-    if (w) {
-      document.getElementById('obsRate').textContent = (w.rate * 100).toFixed(1) + '%';
-      document.getElementById('lowBound').textContent = (w.low * 100).toFixed(1) + '%';
-      document.getElementById('highBound').textContent = (w.high * 100).toFixed(1) + '%';
+  // Log-gamma (Lanczos) for exact Clopper-Pearson binomial CDF
+  function lgamma(x){
+    var c=[76.18009172947146,-86.50532032941677,24.01409824083091,-1.231739572450155,0.001208650973866179,-0.000005395239384953];
+    var y=x,tmp=x+5.5;tmp-=(x+0.5)*Math.log(tmp);var ser=1.000000000190015;
+    for(var j=0;j<6;j++){y+=1;ser+=c[j]/y}
+    return -tmp+Math.log(2.5066282746310005*ser/x);
+  }
+  function binomCDF(k,n,p){
+    if(p<=0)return 1;if(p>=1)return k>=n?1:0;
+    var lnChoose=lgamma(n+1);var lp=Math.log(p),lq=Math.log(1-p),sum=0;
+    for(var i=0;i<=k;i++){
+      sum+=Math.exp(lnChoose-lgamma(i+1)-lgamma(n-i+1)+i*lp+(n-i)*lq);
+    }
+    return Math.min(1,sum);
+  }
+  function clopperPearson(k,n,z){
+    var alpha=Math.abs(z-1.6449)<0.02?0.10:Math.abs(z-2.5758)<0.02?0.01:0.05;
+    var halfA=alpha/2,lo=0,hi=1;
+    if(k>0){
+      var a=0,b=k/n;
+      for(var i=0;i<40;i++){var m=(a+b)/2;if(1-binomCDF(k-1,n,m)>halfA)b=m;else a=m}
+      lo=(a+b)/2;
+    }
+    if(k<n){
+      var a2=k/n,b2=1;
+      for(var j=0;j<40;j++){var m2=(a2+b2)/2;if(binomCDF(k,n,m2)>halfA)a2=m2;else b2=m2}
+      hi=(a2+b2)/2;
+    }
+    return {lo:lo,hi:hi,p:k/n};
+  }
+  function wilson(k,n,z){
+    var p=k/n,z2=z*z,d=1+z2/n,c=(p+z2/(2*n))/d,h=z*Math.sqrt(p*(1-p)/n+z2/(4*n*n))/d;
+    return {lo:Math.max(0,c-h),hi:Math.min(1,c+h),p:p};
+  }
+  function calcInterval(k,n,z){return method==="cp"&&n<=2000?clopperPearson(k,n,z):wilson(k,n,z)}
 
-      const barInterval = document.getElementById('barInterval');
-      barInterval.style.left = (w.low * 100) + '%';
-      barInterval.style.width = ((w.high - w.low) * 100) + '%';
+  var lastSummary="";
+  function syncHash(){
+    var q=new URLSearchParams({
+      m:mode,mt:method,pk:pkM,k:$("k").value,n:$("n").value,t:$("tg").value,z:Z.toFixed(2),
+      k1:$("k1").value,n1:$("n1").value,k2:$("k2").value,n2:$("n2").value,
+      p:$("p").value,kk:$("kk").value,et:$("e2eTarget").value,rs:$("revSteps").value,vs:$("varSteps").value,
+      hw:$("hw").value,cost:$("cost").value,p1:$("p1").value,p2:$("p2").value
+    });
+    if(window.history&&window.history.replaceState){window.history.replaceState(null,"","#"+q.toString())}
+  }
 
-      document.getElementById('barPoint').style.left = (w.rate * 100) + '%';
-      document.getElementById('barTarget').style.left = targetPct + '%';
-      document.getElementById('targetLabel').textContent = 'Target ' + targetPct + '%';
+  function gate(){
+    var confLabel=$("conf").querySelector(".on").textContent;
+    if(mode==="single"){
+      var n=Math.round(num("n",1,1e6)),k=Math.round(num("k",0,isFinite(n)?n:0)),t=num("tg",0,100);
+      if(!isFinite(n)||!isFinite(k)||!isFinite(t))return;
+      var w=calcInterval(k,n,Z),T=t/100;
+      $("s1Lbl").textContent="Observed (k/n)";$("s2Lbl").textContent="Lower bound";$("s3Lbl").textContent="Upper bound";
+      $("obs").textContent=pct(w.p);$("lo").textContent=pct(w.lo);$("hi").textContent=pct(w.hi);
+      $("rng").style.left=w.lo*100+"%";$("rng").style.width=Math.max(0.6,(w.hi-w.lo)*100)+"%";
+      $("dot").style.left=w.p*100+"%";$("tgt").style.left=t+"%";$("tgl").textContent="target "+t+"%";
+      $("gaugeTicks").innerHTML="<span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span>";
 
-      const verdictBox = document.getElementById('verdictBox');
-      const verdictPill = document.getElementById('verdictPill');
-      const verdictText = document.getElementById('verdictText');
+      var v=$("vd"),tag=$("vt"),m=$("vm"),cls,txt,msg;
+      if(w.lo>=T){cls="ok";txt="SHIP";msg="Lower bound "+pct(w.lo)+" clears the "+t+"% target at "+confLabel+" confidence."}
+      else if(w.p>=T){cls="hold";txt="HOLD";msg="Observed "+pct(w.p)+" looks above "+t+"%, but the lower bound is "+pct(w.lo)+"."}
+      else{cls="fail";txt="FAIL";msg="Observed "+pct(w.p)+" is below the "+t+"% target."}
+      v.className="verdict "+cls;tag.textContent=txt;m.textContent=msg;
 
-      if (w.low >= target) {
-        verdictBox.className = 'verdict ship';
-        verdictPill.textContent = '[SHIP]';
-        verdictText.textContent = `Lower bound (${(w.low * 100).toFixed(1)}%) clears your ${targetPct}% target bar.`;
-      } else {
-        verdictBox.className = 'verdict hold';
-        verdictPill.textContent = '[HOLD]';
-        verdictText.textContent =
-          w.rate >= target
-            ? `Observed ${(w.rate * 100).toFixed(1)}% looks above ${targetPct}%, but lower bound is ${(w.low * 100).toFixed(1)}% — not yet demonstrated.`
-            : `Lower bound (${(w.low * 100).toFixed(1)}%) is below your ${targetPct}% target bar.`;
+      // What would change the verdict?
+      if(cls==="hold"&&w.p>T){
+        var neededN=n;
+        for(var testN=n+1;testN<=5000;testN++){
+          var testK=Math.round(w.p*testN);
+          if(calcInterval(testK,testN,Z).lo>=T){neededN=testN;break}
+        }
+        $("nextStepNote").classList.remove("hidden");
+        $("nextStepNote").textContent=neededN>n
+          ?"What changes the verdict? At "+pct(w.p)+" observed, you need ~"+(neededN-n)+" more runs ("+Math.round(w.p*neededN)+"/"+neededN+" total) to clear "+t+"%."
+          :"Observed rate is too close to "+t+"%; even 5,000 runs won't clear "+t+"% at "+confLabel+".";
+      }else{$("nextStepNote").classList.add("hidden")}
+
+      // 0/n or n/n edge warning
+      if(k===0||k===n){
+        $("edgeNote").classList.remove("hidden");
+        $("edgeNote").textContent=k===n
+          ?"Edge case ("+k+"/"+n+"): 100% observed does not mean 0% failure risk — "+confLabel+" upper failure risk is still "+pct(1-w.lo)+"."
+          :"Edge case (0/"+n+"): 0% observed still allows up to "+pct(w.hi)+" true pass rate at "+confLabel+" confidence.";
+      }else{$("edgeNote").classList.add("hidden")}
+
+      var chips=document.querySelectorAll(".chip");
+      for(var i=0;i<chips.length;i++){chips[i].classList.toggle("on",+chips[i].dataset.k===k&&+chips[i].dataset.n===n)}
+      syncHash();
+      lastSummary=k+"/"+n+" ("+pct(w.p)+"), "+confLabel+" "+(method==="cp"?"Clopper-Pearson":"Wilson")+" CI ["+pct(w.lo)+", "+pct(w.hi)+"], target "+t+"%: **"+txt+"** — "+window.location.href;
+    }else{
+      // Compare v1 vs v2 (Newcombe's hybrid Wilson interval)
+      var n1=Math.round(num("n1",1,1e6)),k1=Math.round(num("k1",0,isFinite(n1)?n1:0));
+      var n2=Math.round(num("n2",1,1e6)),k2=Math.round(num("k2",0,isFinite(n2)?n2:0));
+      if(!isFinite(n1)||!isFinite(k1)||!isFinite(n2)||!isFinite(k2))return;
+      var w1=wilson(k1,n1,Z),w2=wilson(k2,n2,Z);
+      var diff=w2.p-w1.p;
+      var dLo=diff-Math.sqrt(Math.pow(w2.p-w2.lo,2)+Math.pow(w1.hi-w1.p,2));
+      var dHi=diff+Math.sqrt(Math.pow(w2.hi-w2.p,2)+Math.pow(w1.p-w1.lo,2));
+      var fmtD=function(x){return (x>=0?"+":"")+(x*100).toFixed(1)+"%"};
+      $("s1Lbl").textContent="Delta (v2 − v1)";$("s2Lbl").textContent="Delta Lower";$("s3Lbl").textContent="Delta Upper";
+      $("obs").textContent=fmtD(diff);$("lo").textContent=fmtD(dLo);$("hi").textContent=fmtD(dHi);
+
+      // Map [-1, +1] to [0%, 100%] gauge
+      var mapG=function(x){return Math.max(0,Math.min(100,(x+1)*50))};
+      $("rng").style.left=mapG(dLo)+"%";$("rng").style.width=Math.max(0.8,mapG(dHi)-mapG(dLo))+"%";
+      $("dot").style.left=mapG(diff)+"%";$("tgt").style.left="50%";$("tgl").textContent="0% (no diff)";
+      $("gaugeTicks").innerHTML="<span>-100%</span><span>-50%</span><span>0%</span><span>+50%</span><span>+100%</span>";
+
+      var v2=$("vd"),tag2=$("vt"),m2=$("vm"),c2,t2,msg2;
+      if(dLo>0){c2="ok";t2="IMPROVEMENT";msg2="v2 ("+pct(w2.p)+") reliably beats v1 ("+pct(w1.p)+") by "+fmtD(dLo)+" to "+fmtD(dHi)+" at "+confLabel+"."}
+      else if(dHi<0){c2="fail";t2="REGRESSION";msg2="v2 ("+pct(w2.p)+") reliably regressed vs v1 ("+pct(w1.p)+") by "+fmtD(dLo)+" to "+fmtD(dHi)+"."}
+      else{c2="hold";t2="CAN'T TELL YET";msg2="0% difference sits inside ["+fmtD(dLo)+", "+fmtD(dHi)+"]. Run more paired tasks."}
+      v2.className="verdict "+c2;tag2.textContent=t2;m2.textContent=msg2;
+      $("nextStepNote").classList.add("hidden");$("edgeNote").classList.add("hidden");
+      syncHash();
+      lastSummary="v1 "+k1+"/"+n1+" ("+pct(w1.p)+") → v2 "+k2+"/"+n2+" ("+pct(w2.p)+"), Δ "+fmtD(diff)+", "+confLabel+" Newcombe CI ["+fmtD(dLo)+", "+fmtD(dHi)+"]: **"+t2+"** — "+window.location.href;
+    }
+    drawPowerCurve();
+  }
+
+  function pk(){
+    if(pkM==="fwd"){
+      var p=num("p",0,100)/100,k=Math.round(num("kk",1,1e4));
+      if(!isFinite(p)||!isFinite(k))return;
+      var a=1-Math.pow(1-p,k),b=Math.pow(p,k);
+      $("pat").textContent=pct(a);$("pak").textContent=pct(b);
+      $("patb").style.width=a*100+"%";$("pakb").style.width=b*100+"%";
+    }else if(pkM==="rev"){
+      var et=num("e2eTarget",1,99.9)/100,rs=Math.round(num("revSteps",1,50));
+      if(!isFinite(et)||!isFinite(rs))return;
+      var req=Math.pow(et,1/rs);
+      $("revReq").textContent=(req*100).toFixed(2)+"%";
+      $("revNote").textContent="To hit "+(et*100).toFixed(1)+"% end-to-end across "+rs+" steps, every step needs "+(req*100).toFixed(2)+"%.";
+    }else{
+      var parts=$("varSteps").value.split(",").map(function(s){return parseFloat(s.trim())}).filter(function(x){return isFinite(x)&&x>=0&&x<=100});
+      if(parts.length===0){$("varRes").textContent="—";return}
+      var prod=1,minV=101,minIdx=0;
+      parts.forEach(function(val,idx){prod*=(val/100);if(val<minV){minV=val;minIdx=idx+1}});
+      $("varCount").textContent=parts.length+" steps multiplied (∏ pᵢ)";
+      $("varRes").textContent=pct(prod);
+      $("varWeakest").textContent="Weakest link: Step "+minIdx+" ("+minV.toFixed(1)+"%)";
+    }
+    syncHash();
+  }
+
+  function plan(){
+    var h=num("hw",1,50)/100,p1=num("p1",0,100)/100,p2=num("p2",0,100)/100,c=Math.max(0,parseFloat($("cost").value||"0"));
+    if(isFinite(h)){
+      var r1=Math.ceil(Z*Z*0.25/(h*h));
+      $("r1").textContent=r1.toLocaleString();
+      $("c1").textContent=c>0?"≈ $"+(r1*c).toFixed(2)+" total":"";
+      $("curveHw").textContent=Math.round(h*100);
+    }
+    if(isFinite(p1)&&isFinite(p2)){
+      var d=p2-p1;
+      if(d===0){$("r2").textContent="∞";$("c2").textContent=""}
+      else{
+        var r2=Math.ceil(Math.pow(ZA+ZB,2)*(p1*(1-p1)+p2*(1-p2))/(d*d));
+        $("r2").textContent=r2.toLocaleString();
+        $("c2").textContent=c>0?"≈ $"+(r2*2*c).toFixed(2)+" (2 versions)":"";
       }
     }
-
-    const pStep = Math.min(1, Math.max(0.01, parseFloat(document.getElementById('pStepInput').value || '80') / 100));
-    const kSteps = Math.max(1, parseInt(document.getElementById('kAttemptsInput').value || '3', 10));
-    document.getElementById('passAtKVal').textContent = ((1 - Math.pow(1 - pStep, kSteps)) * 100).toFixed(1) + '%';
-    document.getElementById('passPowKVal').textContent = (Math.pow(pStep, kSteps) * 100).toFixed(1) + '%';
-
-    const hw = Math.min(0.4, Math.max(0.01, parseFloat(document.getElementById('hwInput').value || '10') / 100));
-    document.getElementById('runsHalfWidthVal').textContent = runsForHalfWidth(hw, z).toLocaleString();
-
-    const p1 = Math.min(0.99, Math.max(0.01, parseFloat(document.getElementById('p1Input').value || '80') / 100));
-    const p2 = Math.min(0.99, Math.max(0.01, parseFloat(document.getElementById('p2Input').value || '90') / 100));
-    const rpv = runsPerVersion(p1, p2);
-    document.getElementById('runsPerVersionVal').textContent = Number.isFinite(rpv) ? rpv.toLocaleString() : '∞';
+    drawPowerCurve();
+    syncHash();
   }
 
-  document.querySelectorAll('input, select').forEach((el) => {
-    el.addEventListener('input', () => updateAll(true));
-    el.addEventListener('change', () => updateAll(true));
+  function drawPowerCurve(){
+    var svg=$("powerSvg");
+    var h=num("hw",1,50)/100;if(!isFinite(h))return;
+    var curN=mode==="single"?Math.round(num("n",1,1e6)):Math.round(num("n2",1,1e6));
+    $("curveCurN").textContent="Current n = "+(isFinite(curN)?curN:"—");
+    var maxN=Math.ceil(Z*Z*0.25/(h*h));
+    var W=360,H=110,padB=18,pts=[];
+    for(var p=0.50;p<=0.991;p+=0.01){
+      var req=Math.ceil(Z*Z*p*(1-p)/(h*h));
+      var x=((p-0.50)/0.49)*W;
+      var y=(H-padB)-(req/maxN)*(H-padB-10);
+      pts.push(x.toFixed(1)+","+y.toFixed(1));
+    }
+    var curY=isFinite(curN)?Math.max(6,Math.min(H-padB,(H-padB)-(curN/maxN)*(H-padB-10))):null;
+    var html='<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="'+pts.join(" ")+'"/>';
+    if(curY!==null&&curN<=maxN){
+      html+='<line x1="0" y1="'+curY.toFixed(1)+'" x2="'+W+'" y2="'+curY.toFixed(1)+'" stroke="var(--warn)" stroke-dasharray="4 3" stroke-width="1.5"/>';
+      html+='<text x="4" y="'+(curY-4).toFixed(1)+'" fill="var(--warn)" font-family="var(--mono)" font-size="10">n='+curN+'</text>';
+    }
+    html+='<text x="0" y="'+(H-2)+'" fill="var(--muted)" font-family="var(--mono)" font-size="10">p=50% ('+maxN+' runs)</text>';
+    html+='<text x="'+(W-76)+'" y="'+(H-2)+'" fill="var(--muted)" font-family="var(--mono)" font-size="10">p=99%</text>';
+    svg.innerHTML=html;
+  }
+
+  // Event bindings
+  presets.forEach(function(pr){
+    var b=document.createElement("button");b.className="chip";b.type="button";
+    b.textContent=pr[0]+"/"+pr[1];b.dataset.k=pr[0];b.dataset.n=pr[1];
+    b.onclick=function(){
+      mode="single";
+      $("gateMode").children[0].classList.add("on");$("gateMode").children[1].classList.remove("on");
+      $("singleInputs").classList.remove("hidden");$("compareInputs").classList.add("hidden");
+      $("k").value=pr[0];$("n").value=pr[1];gate();
+    };
+    $("presets").appendChild(b);
   });
 
-  updateAll(false);
+  Array.prototype.forEach.call($("gateMode").children,function(b){
+    b.onclick=function(){
+      Array.prototype.forEach.call($("gateMode").children,function(x){x.classList.remove("on")});
+      b.classList.add("on");mode=b.dataset.mode;
+      $("singleInputs").classList.toggle("hidden",mode!=="single");
+      $("compareInputs").classList.toggle("hidden",mode!=="compare");
+      $("c1Title").textContent=mode==="single"?"Wilson Score Interval & Release Gate":"Head-to-Head Version Comparison (v1 vs v2)";
+      $("c1Sig").textContent=mode==="single"?"clearsTarget(k, n, target)":"Newcombe hybrid Wilson CI";
+      gate();
+    };
+  });
+
+  Array.prototype.forEach.call($("methodSeg").children,function(b){
+    b.onclick=function(){
+      Array.prototype.forEach.call($("methodSeg").children,function(x){x.classList.remove("on")});
+      b.classList.add("on");method=b.dataset.m;gate();
+    };
+  });
+
+  Array.prototype.forEach.call($("pkMode").children,function(b){
+    b.onclick=function(){
+      Array.prototype.forEach.call($("pkMode").children,function(x){x.classList.remove("on")});
+      b.classList.add("on");pkM=b.dataset.pk;
+      $("pkFwd").classList.toggle("hidden",pkM!=="fwd");
+      $("pkRev").classList.toggle("hidden",pkM!=="rev");
+      $("pkVar").classList.toggle("hidden",pkM!=="var");
+      pk();
+    };
+  });
+
+  Array.prototype.forEach.call($("conf").children,function(b){
+    b.onclick=function(){
+      Array.prototype.forEach.call($("conf").children,function(x){x.classList.remove("on")});
+      b.classList.add("on");Z=parseFloat(b.dataset.z);$("zl").textContent="z = "+Z.toFixed(2);
+      gate();plan();
+    };
+  });
+
+  function copyText(btn,text,label){
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(function(){
+        btn.classList.add("copied");btn.textContent="Copied!";
+        setTimeout(function(){btn.classList.remove("copied");btn.textContent=label},1600);
+      });
+    }
+  }
+  $("copyPrBtn").onclick=function(){copyText($("copyPrBtn"),lastSummary,"Copy as Markdown")};
+  $("copyLinkBtn").onclick=function(){copyText($("copyLinkBtn"),window.location.href,"Copy Shareable Link")};
+
+  ["k","n","tg","k1","n1","k2","n2"].forEach(function(i){$(i).addEventListener("input",gate)});
+  ["p","kk","e2eTarget","revSteps","varSteps"].forEach(function(i){$(i).addEventListener("input",pk)});
+  ["hw","cost","p1","p2"].forEach(function(i){$(i).addEventListener("input",plan)});
+
+  // Restore from URL hash or query
+  var rawHash=window.location.hash?window.location.hash.slice(1):window.location.search.slice(1);
+  if(rawHash){
+    var sp=new URLSearchParams(rawHash);
+    [["k","k"],["n","n"],["tg","t"],["k1","k1"],["n1","n1"],["k2","k2"],["n2","n2"],
+     ["p","p"],["kk","kk"],["e2eTarget","et"],["revSteps","rs"],["varSteps","vs"],
+     ["hw","hw"],["cost","cost"],["p1","p1"],["p2","p2"]].forEach(function(pair){
+      var v=sp.get(pair[1]);if(v!==null)$(pair[0]).value=v;
+    });
+    if(sp.get("m")==="compare")$("gateMode").children[1].click();
+    if(sp.get("mt")==="cp")$("methodSeg").children[1].click();
+    if(sp.get("pk")==="rev")$("pkMode").children[1].click();
+    if(sp.get("pk")==="var")$("pkMode").children[2].click();
+    if(sp.get("z")){
+      Array.prototype.forEach.call($("conf").children,function(b){
+        if(Math.abs(parseFloat(b.dataset.z)-parseFloat(sp.get("z")))<0.02)b.click();
+      });
+    }
+  }
+
+  gate();pk();plan();
+})();
 </script>
 </body>
 </html>
