@@ -136,18 +136,15 @@ Over the past month, we researched how engineering teams test and break multi-st
 - A tool returned a 403, and the agent hallucinated plausible-looking numbers to cover up the error.
 - An edge-case tool return threw the model into an infinite reflection loop, burning $600 in tokens overnight.
 
-To help teams catch these before shipping, we open-sourced a 1-page PDF:
-"The 10-Point Production Agent Pre-Flight Checklist"
+To help teams catch these before shipping, we put together two free resources:
 
-It covers:
-1. Write-side idempotency keys
-2. Strict Zod/Pydantic tool schema validation
-3. Hard execution step ceilings
-4. Synthetic error swallowing audits
-5. Trajectory sequence matching (testing the path, not just the text)
-...and 5 other critical release gates.
+1. **The 10-Point Production Agent Pre-Flight Checklist (1-page PDF):**
+   Covers write idempotency (no attempt timestamps), strict Zod/Pydantic schemas, hard step ceilings, empty-payload audits, per-case anchor gates, and cassette replay.
+   -> Download free here: https://drinupages.gumroad.com/l/agent-preflight-checklist
 
-You can download the 1-page PDF directly here: [Link]
+2. **Interactive Agent Pass-Rate & Wilson Interval Calculator (no signup):**
+   Check whether 18/20 actually clears an 85% bar, run Newcombe v1-vs-v2 comparisons, calculate required per-step reliability (`target^(1/k)`), and estimate CI token spend.
+   -> Try it live here: https://benkoa.github.io/ai-toolkit-evaluation/wilson-calculator.html
 
 What's the #1 unexpected failure mode you've caught in your agent setup?
 ```
