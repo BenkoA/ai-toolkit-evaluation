@@ -1,0 +1,23 @@
+{
+  "token-efficiency-suite": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/token_efficiency.py",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "read_file|edit_file|write_file|run_command|call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/token_efficiency.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
