@@ -2,6 +2,7 @@ import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   createToolRecorder,
   createToolReplayer,
@@ -67,5 +68,57 @@ describe('Cassette-Style Record & Replay', () => {
     replayer.reset();
     const replayed2 = replayer.replay<{ amount: number }>('charge_card');
     await expect(replayed2({ amount: 50 })).rejects.toThrow('Gateway 504');
+  });
+
+  it('scrubs tokens and auth headers on write', async () => {
+    const recorder = createToolRecorder('auth_scrub_case');
+    const fetchProfile = recorder.wrap(
+      'fetch_profile',
+      async (_args: { headers: Record<string, string>; apiKey: string }) => ({
+        userId: 'u-1',
+        accessToken: 'secret-jwt-value',
+      })
+    );
+
+    const liveResult = await fetchProfile({
+      headers: { Authorization: 'Bearer super-secret-token' },
+      apiKey: 'sk-live-12345',
+    });
+    // Live caller still receives the real unredacted result
+    expect(liveResult.accessToken).toBe('secret-jwt-value');
+
+    // Recorded cassette has secrets scrubbed on write
+    const entry = recorder.toCassette().entries[0];
+    expect(entry.args).toEqual({
+      headers: { Authorization: '[REDACTED]' },
+      apiKey: '[REDACTED]',
+    });
+    expect(entry.result).toEqual({
+      userId: 'u-1',
+      accessToken: '[REDACTED]',
+    });
+  });
+
+  it('fails loudly when a recorded cassette response is stale against current schema', async () => {
+    const recorder = createToolRecorder('stale_schema_case');
+    const lookup = recorder.wrap('lookup_sku', async (args: { sku: string }) => ({
+      sku: args.sku,
+      inStock: true,
+    }));
+
+    await lookup({ sku: 'SKU-1' });
+
+    const newSchema = z.object({
+      sku: z.string(),
+      inStock: z.boolean(),
+      warehouseId: z.string(), // new required field added after cassette was recorded
+    });
+
+    const replayer = createToolReplayer(recorder.toCassette(), {
+      responseSchemas: { lookup_sku: newSchema },
+    });
+    const replayed = replayer.replay<{ sku: string }>('lookup_sku');
+
+    await expect(replayed({ sku: 'SKU-1' })).rejects.toThrow(/Stale cassette/);
   });
 });

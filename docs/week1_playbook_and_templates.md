@@ -57,7 +57,7 @@ When you get someone on a 15-minute call or chat, ask these exact questions and 
 | 16 | `u/Least_Ad_1795` | `r/MLQuestions` | Multi-step agent | Completes every step but uses outdated info / misunderstands context | *"The workflow looks successful, but the output is wrong."* | Log |
 | 17 | `Chat respondent` | Async chat (not via call) | Multi-step agent (file & DB writes) | Mitigated via fail-fast retry ceiling (2 attempts), idempotency keys, and structured tool errors | *"assert on deterministic state artifacts (file diffs, database rows, exit codes) instead of evaluating the agent's internal chain-of-thought"* / *"run 3–5 passes across golden test cases in CI and track pass@k regression thresholds"* | Async chat reply logged |
 
-### Post 2 Discovery Replies (`reddit_2_1..5.json` — "Why running an AI agent test once is mathematically meaningless")
+### Post 2 Discovery Replies (`reddit_2_1..5.json` & `reddit_3_1..5.json` — "Why running an AI agent test once is mathematically meaningless")
 
 | # | Name / Handle | Subreddit | Key Insight / Architecture Pattern | Verbatim "Golden Quotes" | Follow-up Status |
 |---|---|---|---|---|---|
@@ -74,6 +74,11 @@ When you get someone on a 15-minute call or chat, ask these exact questions and 
 | 28 | `u/ArielCoding` | `r/LangChain` | Production failure-to-test + goal-state checks | *"check what the agent did, not what it said: was one order created, did the goal state change"* | Log |
 | 29 | `u/Substantial_Hall2455` | `r/ArtificialInteligence` | Single run proves very little | *"One successful run proves very little when you're testing an AI agent"* | Log |
 | 30 | `u/CauliflowerJolly8860` | `r/LangChain` | General AI sentiment | *"AI is being sharpened daily, it's a tool"* | Log |
+| 31 | `u/TyTerminater` | `r/LangChain` | Multi-tier local model A/B harness | Check the instrument first; require beating baseline across >=2 model tiers (3+ runs/cell); scripted regression replay needs no stats | *"With 5 tasks and up to 5 runs each the standard error was around 13 points, so anything under ~26 was basically noise... before I believe a surprising result I check the instrument first."* | **Warm lead** |
+| 32 | `u/RE-call` | `r/AI_Agents` | Agent gate verification | Mutation-check every new gate against a deliberately broken tool/stub so green is proven meaningful | *"a deterministic gate that has only ever been seen green is not evidence yet... make the tool return [] on purpose and confirm the read-back check goes red."* | **Warm lead** |
+| 33 | `u/Scary_Plastic_3289` | `r/AIAgentsInAction` | Production eval observability | Frontend/client-side logging of every attempted agent action is the missing bottleneck | *"the actual bottleneck is usually not the model, it's the frontend never logging what the agent actually tried."* | Log |
+| 34 | `u/Deynekin` (follow-up) | `r/AI_Agents` | Flaky-case triage protocol | Block PR first on flip, re-run 3–5× to classify regression vs. tracked flaky bug with an owner (never quarantine-first) | *"Block first, then classify... Quarantine only earns its place after the classification, and even then it is debt, not a resolution."* | **Top beta reader lead** |
+| 35 | `u/NeuralNomad87` (follow-up) | `r/ArtificialInteligence` | Cassette hygiene | Store cassettes in Git next to tests; scrub auth/tokens on write; fail run if recorded response fails current schema | *"scrub on write, not on read... the run fails if a recorded response no longer validates against the current schema, so a stale fixture shows up instead of quietly passing."* | **Warm lead** |
 
 ### Tailored Follow-Up Replies (For High-Intent Commenters)
 

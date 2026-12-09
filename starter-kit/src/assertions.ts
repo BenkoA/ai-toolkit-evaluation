@@ -132,19 +132,73 @@ export function assertReadBackAfterWrite(
 
 /**
  * Ensures all write-side tool calls include an idempotencyKey and that
- * multiple retries do not reuse or omit keys improperly.
+ * retries of the same failed/unknown write reuse the same key (no per-attempt
+ * timestamp or fresh UUID inside the retry wrapper).
  */
 export function assertWriteIdempotency(
   trace: AgentTrace,
   writeToolNames: string[]
 ): void {
   const writeSet = new Set(writeToolNames);
+  const pendingRetryKeyByCall = new Map<string, string>();
+
   for (const call of trace.toolCalls) {
     if (call.isWrite || writeSet.has(call.name)) {
       if (!call.idempotencyKey || call.idempotencyKey.trim() === '') {
         throw new TrajectoryAssertionError(
           `Missing idempotencyKey on write tool "${call.name}".`
         );
+      }
+
+      const signature = `${call.name}:${JSON.stringify(call.args)}`;
+      const previousKey = pendingRetryKeyByCall.get(signature);
+      if (previousKey !== undefined && previousKey !== call.idempotencyKey) {
+        throw new TrajectoryAssertionError(
+          `Idempotency key changed on retry for "${call.name}": expected reuse of "${previousKey}", got "${call.idempotencyKey}".`
+        );
+      }
+
+      if (call.status === 'unknown' || call.status === 'error') {
+        pendingRetryKeyByCall.set(signature, call.idempotencyKey);
+      } else if (call.status === 'ok') {
+        pendingRetryKeyByCall.delete(signature);
+      }
+    }
+  }
+}
+
+export interface ProgressOptions {
+  /** Maximum consecutive tool calls with progressDelta <= 0 before failing. Default: 3. */
+  maxZeroProgressSteps?: number;
+}
+
+/**
+ * Catches "activity without progress" loops where a polling/stateful tool
+ * repeatedly reports progressDelta <= 0 without advancing the goal state.
+ */
+export function assertProgressMade(
+  trace: AgentTrace,
+  options: ProgressOptions = {}
+): void {
+  const { maxZeroProgressSteps = 3 } = options;
+  const zeroStreaks = new Map<string, number>();
+
+  for (const call of trace.toolCalls) {
+    const res = call.result;
+    if (res !== null && typeof res === 'object' && !Array.isArray(res)) {
+      const delta = (res as Record<string, unknown>).progressDelta;
+      if (typeof delta === 'number') {
+        if (delta <= 0) {
+          const streak = (zeroStreaks.get(call.name) ?? 0) + 1;
+          zeroStreaks.set(call.name, streak);
+          if (streak >= maxZeroProgressSteps) {
+            throw new TrajectoryAssertionError(
+              `Zero-progress loop detected: "${call.name}" reported progressDelta <= 0 for ${streak} consecutive calls.`
+            );
+          }
+        } else {
+          zeroStreaks.set(call.name, 0);
+        }
       }
     }
   }

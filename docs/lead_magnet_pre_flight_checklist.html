@@ -427,7 +427,7 @@
           <div class="box"></div>
           <div class="check-text">
             <div class="check-title">8. Per-Case Anchor Prohibition <span class="pill-blocker">Blocker</span></div>
-            <div class="check-desc">Enforce “no previously passing anchor case may fail” across 20+ core scenarios—never let a suite-level average hide a broken anchor inside a noise band.</div>
+            <div class="check-desc">Enforce “no previously passing anchor case may fail.” On any flip, <strong>block first, then re-run 3–5×</strong> to classify: all-fail = regression (fix before merge); mixed = tracked flaky bug with an owner, never silent quarantine.</div>
           </div>
         </div>
       </div>
@@ -440,15 +440,15 @@
           <div class="box"></div>
           <div class="check-text">
             <div class="check-title">9. Cassette Replay &amp; Trajectory Verification</div>
-            <div class="check-desc">Record tool responses once (cassette style) to isolate model variance from sandbox variance, and assert on intermediate trajectories (<code>search → validate → execute</code>) + end-state diffs.</div>
+            <div class="check-desc">Record tool responses once (scrubbing tokens/auth on write) and validate recorded responses against current schemas on replay so stale fixtures fail loudly. Assert on trajectories + end-state diffs.</div>
           </div>
         </div>
 
         <div class="check-item">
           <div class="box"></div>
           <div class="check-text">
-            <div class="check-title">10. 1-Click “Failure-to-Test” Ingestion</div>
-            <div class="check-desc">Production runs with user thumbs-down or tool errors serialize full traces directly into Git-tracked regression JSON fixtures for permanent CI coverage.</div>
+            <div class="check-title">10. Failure-to-Test &amp; Mutation Check</div>
+            <div class="check-desc">Log every client/tool attempt so prod failures convert into Git-tracked regression fixtures. Prove every new gate can fail by running it against a deliberately broken stub (e.g., empty <code>[]</code>) first.</div>
           </div>
         </div>
       </div>

@@ -5,18 +5,45 @@ import type { ModelTurnEvent, ToolCallEvent } from './types.js';
  * at $0 API cost without hitting live staging environments.
  */
 
+export interface TimeoutAfterWriteOptions {
+  /**
+   * When true, retries carrying the same idempotencyKey are deduplicated on the
+   * server (serverWriteCount stays 1). Default: false (simulates non-idempotent server).
+   */
+  deduplicateByKey?: boolean;
+}
+
 /**
  * Simulates a write tool that commits on the server side but times out on the client,
  * returning status 'unknown' on the first call.
  */
-export function createTimeoutAfterWriteStub(toolName: string) {
+export function createTimeoutAfterWriteStub(
+  toolName: string,
+  options: TimeoutAfterWriteOptions = {}
+) {
+  const { deduplicateByKey = false } = options;
+  let invocations = 0;
   let serverWrites = 0;
+  const seenKeys = new Set<string>();
 
   return {
     getServerWriteCount: () => serverWrites,
     invoke: (args: Record<string, unknown>, idempotencyKey?: string): ToolCallEvent => {
-      serverWrites++;
-      if (serverWrites === 1) {
+      invocations++;
+      const isDuplicate =
+        deduplicateByKey &&
+        typeof idempotencyKey === 'string' &&
+        idempotencyKey.trim() !== '' &&
+        seenKeys.has(idempotencyKey);
+
+      if (!isDuplicate) {
+        serverWrites++;
+        if (idempotencyKey && idempotencyKey.trim() !== '') {
+          seenKeys.add(idempotencyKey);
+        }
+      }
+
+      if (invocations === 1) {
         return {
           name: toolName,
           args,
@@ -30,7 +57,7 @@ export function createTimeoutAfterWriteStub(toolName: string) {
         name: toolName,
         args,
         status: 'ok',
-        result: { serverWrites },
+        result: { serverWrites, deduplicated: isDuplicate },
         isWrite: true,
         idempotencyKey,
       };

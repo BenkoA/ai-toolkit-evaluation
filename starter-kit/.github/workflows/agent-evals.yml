@@ -5,6 +5,10 @@ on:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    # Daily scheduled run to detect silent model/environment drift over time
+    - cron: '0 6 * * *'
+  workflow_dispatch:
 
 jobs:
   deterministic-evals:

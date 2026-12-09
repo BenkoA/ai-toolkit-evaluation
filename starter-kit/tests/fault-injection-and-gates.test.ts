@@ -3,7 +3,9 @@ import {
   assertNoEmptyFinishReason,
   assertNoRegression,
   assertNoSilentEmptySuccess,
+  assertProgressMade,
   assertReadBackAfterWrite,
+  assertWriteIdempotency,
   createEmpty200Stub,
   createStuckInProgressStub,
   createTimeoutAfterWriteStub,
@@ -110,5 +112,61 @@ describe('Deterministic Fault-Injection Stubs', () => {
     };
 
     expect(() => assertNoEmptyFinishReason(trace)).toThrowError(/Token budget exhausted/);
+  });
+
+  it('deduplicates writes when key is reused and catches fresh-key-on-retry bugs', () => {
+    // 1. Safe retry: same idempotencyKey reused -> server writes once
+    const safeStub = createTimeoutAfterWriteStub('create_order', { deduplicateByKey: true });
+    const c1 = safeStub.invoke({ sku: 'A' }, 'order-intent-1');
+    const c2 = safeStub.invoke({ sku: 'A' }, 'order-intent-1');
+    expect(safeStub.getServerWriteCount()).toBe(1);
+    expect((c2.result as { deduplicated: boolean }).deduplicated).toBe(true);
+
+    const safeTrace: AgentTrace = {
+      traceId: 'fi-4a',
+      input: 'Create order',
+      finalReply: 'Done',
+      claimsSuccess: true,
+      totalSteps: 2,
+      toolCalls: [c1, c2],
+      modelTurns: [],
+    };
+    expect(() => assertWriteIdempotency(safeTrace, ['create_order'])).not.toThrow();
+
+    // 2. Buggy retry: fresh timestamp/UUID generated per attempt -> duplicate write + assertion fails
+    const buggyStub = createTimeoutAfterWriteStub('create_order', { deduplicateByKey: true });
+    const b1 = buggyStub.invoke({ sku: 'A' }, 'order-intent-1-t100');
+    const b2 = buggyStub.invoke({ sku: 'A' }, 'order-intent-1-t200');
+    expect(buggyStub.getServerWriteCount()).toBe(2);
+
+    const buggyTrace: AgentTrace = {
+      traceId: 'fi-4b',
+      input: 'Create order',
+      finalReply: 'Done',
+      claimsSuccess: true,
+      totalSteps: 2,
+      toolCalls: [b1, b2],
+      modelTurns: [],
+    };
+    expect(() => assertWriteIdempotency(buggyTrace, ['create_order'])).toThrowError(
+      /Idempotency key changed on retry/
+    );
+  });
+
+  it('catches zero-progress polling loops via assertProgressMade', () => {
+    const poll = createStuckInProgressStub('check_job');
+    const trace: AgentTrace = {
+      traceId: 'fi-5',
+      input: 'Wait for job',
+      finalReply: 'Still waiting',
+      claimsSuccess: false,
+      totalSteps: 3,
+      toolCalls: [poll({ jobId: 'j1' }), poll({ jobId: 'j1' }), poll({ jobId: 'j1' })],
+      modelTurns: [],
+    };
+
+    expect(() => assertProgressMade(trace, { maxZeroProgressSteps: 3 })).toThrowError(
+      /Zero-progress loop detected/
+    );
   });
 });
