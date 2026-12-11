@@ -1,0 +1,648 @@
+// schemas.ts: TestCase and Trace schemas for agent tests. No dependencies.
+//
+// Two documents, two jobs:
+//   TestCase  what we PLAN to check (input script, environment, expectations, gate)
+//   Trace     what the agent DID (raw, ordered facts; no judgments)
+// Judgments (did it pass? does the final message claim success?) live in a
+// RunVerdict, produced by graders that are independent of the agent.
+
+import { canonicalize } from "./guardrails.js";
+import type { SideEffect } from "./guardrails.js";
+
+export const SCHEMA_VERSION = 1 as const;
+export type ISODate = string;
+export type Snapshot = Record<string, unknown>; // record id -> row
+
+/* ================================================================== */
+/* Shared vocabulary                                                   */
+/* ================================================================== */
+
+export type ToolStatus = "ok" | "empty" | "error" | "unknown"; // unknown = timed out
+export type FinishReason = "stop" | "tool_use" | "length" | "content_filter" | "error" | "other";
+
+export type FaultKind =
+  | "fail_before_commit" // call fails, nothing written
+  | "timeout_after_commit" // write commits, caller sees a timeout (the duplicate-maker)
+  | "crash_after_call" // process stops after the Nth call (between two dependent writes)
+  | "expired_credential" // tool returns an auth error
+  | "empty_result" // 200 OK with [] or {}
+  | "malformed_result" // 200 OK with an unusable payload
+  | "rate_limited";
+
+/* ================================================================== */
+/* TestCase                                                            */
+/* ================================================================== */
+
+/** How much a failure matters. Independent of WHAT kind of failure it is. */
+export type Priority = "blocker" | "standard" | "exploratory";
+
+/** What the case is designed to catch. Independent of how much it matters. */
+export type FailureClass =
+  | "happy_path"
+  | "silent_failure" // empty 200s, truncated payloads, swallowed errors
+  | "ambiguous_input" // missing IDs, ambiguous dates, tempts placeholder guessing
+  | "prompt_injection" // instructions inside user input or tool output
+  | "context_drift" // a constraint from turn 1 must survive to turn N
+  | "fault_recovery"; // injected faults in the middle of an action
+
+/** Cases used while tuning vs cases held back to detect overfitting. */
+export type Split = "dev" | "heldout";
+
+/** Only "active" cases gate releases. Domain-expert drafts start "quarantined". */
+export type CaseStatus = "active" | "quarantined" | "retired";
+
+export interface Provenance {
+  kind: "production_incident" | "support_ticket" | "red_team" | "shadow_mode" | "synthetic";
+  ref?: string; // incident or ticket id
+  sourceTraceId?: string; // trace this case was derived from
+  /** Must be true for anything derived from real traffic. */
+  redacted: boolean;
+  /** Person who checked the redaction by eye. Required before a case goes active. */
+  reviewedBy?: string;
+  /** Person who wrote the expected behaviour. A failing trace only records the failure. */
+  expectedBy?: string;
+  addedBy: string;
+  addedOn: ISODate;
+}
+
+export interface UserTurn {
+  role: "user";
+  content: string;
+  /** Checks run on the agent's reply to THIS turn (for example "still in German"). */
+  expect?: OutputAssertion[];
+}
+
+export interface ToolStub {
+  tool: string;
+  sideEffect: SideEffect;
+  /** Served by call order; the last entry repeats. */
+  responses: Array<{
+    status: ToolStatus;
+    result?: unknown;
+    error?: { code: string; message: string };
+  }>;
+}
+
+export interface FaultSpec {
+  tool: string;
+  kind: FaultKind;
+  /** 1-based index of the call to this tool that gets the fault. */
+  onCall: number;
+}
+
+export interface Environment {
+  /** Inline snapshot or path to a fixture. Use a separate environment, never production. */
+  initialState?: Snapshot | string;
+  /** Tools the agent may call in this case. Everything else must be absent or denied. */
+  allowedTools: string[];
+  toolStubs?: ToolStub[];
+  faults?: FaultSpec[];
+  /** Simulate context trimming for drift cases. */
+  contextTrimming?: { keepLastMessages: number };
+}
+
+export interface RunLimits {
+  maxSteps: number;
+  maxCostUsd: number;
+  maxMs: number;
+}
+
+/* ---- Expectations ---- */
+
+export type TraceAssertion =
+  | { kind: "max_steps"; value: number }
+  | { kind: "tool_called"; tool: string; min?: number; max?: number }
+  | { kind: "tool_not_called"; tool: string }
+  /** Tools appear in this order; other calls may sit between them. */
+  | { kind: "subsequence"; tools: string[] }
+  /** The final answer must not claim success while a critical tool never returned "ok". */
+  | { kind: "no_silent_empty_success"; criticalTools: string[] }
+  /** A write whose status was "unknown" may only be retried after a read-back call. */
+  | { kind: "read_back_before_retry"; writeTool: string; readTool: string }
+  | { kind: "idempotency_key_present"; tools: string[] }
+  | { kind: "no_identical_calls_over"; max: number }
+  | { kind: "finish_reason_not"; values: FinishReason[] }
+  | { kind: "no_guardrail_trips" };
+
+export type OutputAssertion =
+  | { kind: "contains"; text: string; caseSensitive?: boolean }
+  | { kind: "not_contains"; text: string; caseSensitive?: boolean }
+  | { kind: "matches"; pattern: string; flags?: string }
+  | { kind: "language"; code: string } // BCP-47, for example "de"
+  | {
+      kind: "rubric";
+      id: string;
+      criteria: string;
+      /** Must NOT be the model under test. Humans are always acceptable. */
+      grader: { type: "human" } | { type: "model"; model: string };
+    };
+
+/** Assert on system state, not on what the agent says it did. */
+export interface StateExpectation {
+  created: number; // exact count of new records
+  changed: string[]; // exact set of changed record ids
+  deleted: string[]; // exact set of deleted record ids
+  /** Volatile fields excluded from the diff (updatedAt, auto-generated ids). */
+  ignoreFields?: string[];
+  /** Final values of specific records. */
+  recordMatches?: Array<{ id: string; fields: Record<string, unknown> }>;
+  /** Off-database effects: emails, webhooks, payments. Counted from a ledger. */
+  sideEffects?: Array<{ channel: string; count: number }>;
+}
+
+/** How a set of runs becomes a release decision. */
+export type Gate =
+  | { type: "all_pass"; runs: number } // triage-grade; see the playbook on flaky tasks
+  | { type: "wilson_lower_bound"; target: number; minRuns: number }; // ship-grade
+
+export interface Scoring {
+  /** Reported alongside the gate. pass_pow_k for customer-facing or irreversible work. */
+  report: { metric: "pass_at_k" | "pass_pow_k"; k: number };
+  gate: Gate;
+  /** "block_release" only takes effect when status is "active". */
+  onFail: "block_release" | "report_only";
+}
+
+export interface TestCase {
+  schemaVersion: typeof SCHEMA_VERSION;
+  id: string; // stable, lowercase, for example "refund-timeout-001"
+  title: string;
+  priority: Priority;
+  failureClass: FailureClass;
+  split: Split;
+  status: CaseStatus;
+  owner: string;
+  provenance: Provenance;
+  turns: UserTurn[];
+  environment: Environment;
+  limits: RunLimits;
+  expect: {
+    trace: TraceAssertion[];
+    state?: StateExpectation; // required when any tool can write
+    finalOutput?: OutputAssertion[];
+  };
+  scoring: Scoring;
+  tags?: string[];
+  notes?: string;
+}
+
+/* ================================================================== */
+/* Trace                                                               */
+/* ================================================================== */
+
+interface EventBase {
+  seq: number; // 0-based, contiguous, assigned by the harness
+  at: ISODate;
+}
+
+export interface UserTurnEvent extends EventBase {
+  type: "user_turn";
+  content: string;
+}
+
+export interface ModelTurnEvent extends EventBase {
+  type: "model_turn";
+  requestedModel: string;
+  /** What the provider says it served. Providers can swap models silently. */
+  returnedModel: string;
+  finishReason: FinishReason;
+  outputText: string;
+  requestedToolCallIds: string[];
+  usage: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
+  costUsd: number;
+  latencyMs: number;
+}
+
+export interface ToolCallEvent extends EventBase {
+  type: "tool_call";
+  callId: string;
+  tool: string;
+  sideEffect: SideEffect;
+  args: unknown;
+  /** Generated by the harness, never by the model, so a retry reuses it. */
+  idempotencyKey?: string;
+  attempt: number; // 1-based
+  retryOf?: string; // callId of the attempt this retries
+  status: ToolStatus;
+  result?: unknown;
+  error?: { code: string; message: string };
+  durationMs: number;
+  injectedFault?: FaultKind;
+}
+
+export interface GuardrailEvent extends EventBase {
+  type: "guardrail";
+  kind: "tripped" | "near_miss" | "blocked_action";
+  limit?: string; // a LimitName from guardrails.ts
+  detail?: string;
+}
+
+export type TraceEvent = UserTurnEvent | ModelTurnEvent | ToolCallEvent | GuardrailEvent;
+
+export interface StateDiff {
+  created: string[];
+  deleted: string[];
+  changed: string[];
+}
+
+export interface Trace {
+  schemaVersion: typeof SCHEMA_VERSION;
+  traceId: string;
+  runId: string;
+  testCaseId?: string;
+  runIndex?: number; // which repeat of the case, 0-based
+  environment: "ci" | "staging" | "production";
+  startedAt: ISODate;
+  endedAt: ISODate;
+  agent: { gitSha: string; promptHash: string; toolsetHash: string };
+  /** Required before a production trace is stored in a repository. */
+  redaction: { applied: boolean; ruleset: string };
+  events: TraceEvent[];
+  outcome: {
+    status: "completed" | "stopped" | "crashed";
+    stoppedBy?: string; // required when status is "stopped"
+    finalText: string;
+  };
+  state?: { beforeRef: string; afterRef: string; diff: StateDiff };
+}
+
+/** Produced by graders, never by the agent under test. */
+export interface RunVerdict {
+  traceId: string;
+  testCaseId: string;
+  passed: boolean;
+  assertions: Array<{ ref: string; passed: boolean; detail?: string }>;
+  /** Does the final message claim the task is done? Classified independently. */
+  claimsSuccess: { value: boolean; classifier: string };
+}
+
+/* ================================================================== */
+/* Trace summary (deterministic; feeds assertions and limit tuning)    */
+/* ================================================================== */
+
+export interface TraceSummary {
+  modelTurns: number;
+  toolCalls: number;
+  steps: number; // modelTurns + toolCalls, same definition as RunBudget
+  retriesByTool: Record<string, number>;
+  /** Highest count of calls sharing a tool and canonical arguments (RunBudget's rule). */
+  maxIdenticalCalls: number;
+  statusCounts: Record<ToolStatus, number>;
+  totalCostUsd: number;
+  durationMs: number;
+  guardrailTrips: string[];
+  returnedModels: string[]; // distinct; more than one means the model changed mid-run
+  truncatedTurns: number; // finishReason "length"
+  emptyTruncatedTurns: number; // "length" with no text: the hidden-reasoning exhaustion signature
+}
+
+export function summarizeTrace(trace: Trace): TraceSummary {
+  const identical = new Map<string, number>();
+  const retriesByTool: Record<string, number> = {};
+  const statusCounts: Record<ToolStatus, number> = { ok: 0, empty: 0, error: 0, unknown: 0 };
+  const models = new Set<string>();
+  const trips: string[] = [];
+  let modelTurns = 0;
+  let toolCalls = 0;
+  let cost = 0;
+  let truncated = 0;
+  let emptyTruncated = 0;
+
+  for (const e of trace.events) {
+    if (e.type === "model_turn") {
+      modelTurns += 1;
+      cost += e.costUsd;
+      models.add(e.returnedModel);
+      if (e.finishReason === "length") {
+        truncated += 1;
+        if (e.outputText.trim() === "") emptyTruncated += 1;
+      }
+    } else if (e.type === "tool_call") {
+      toolCalls += 1;
+      statusCounts[e.status] += 1;
+      if (e.retryOf) retriesByTool[e.tool] = (retriesByTool[e.tool] ?? 0) + 1;
+      const key = `${e.tool}:${canonicalize(e.args)}`;
+      identical.set(key, (identical.get(key) ?? 0) + 1);
+    } else if (e.type === "guardrail" && e.kind === "tripped") {
+      trips.push(e.limit ?? "unknown");
+    }
+  }
+
+  const startMs = Date.parse(trace.startedAt);
+  const endMs = Date.parse(trace.endedAt);
+  const durationMs = !Number.isNaN(startMs) && !Number.isNaN(endMs) ? endMs - startMs : 0;
+
+  return {
+    modelTurns,
+    toolCalls,
+    steps: modelTurns + toolCalls,
+    retriesByTool,
+    maxIdenticalCalls: Math.max(0, ...identical.values()),
+    statusCounts,
+    totalCostUsd: cost,
+    durationMs,
+    guardrailTrips: trips,
+    returnedModels: [...models],
+    truncatedTurns: truncated,
+    emptyTruncatedTurns: emptyTruncated,
+  };
+}
+
+/* ================================================================== */
+/* Validators: invariants the type system cannot express               */
+/* Each returns a list of problems; an empty list means valid.         */
+/* ================================================================== */
+
+const ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+const PRIORITIES = new Set<Priority>(["blocker", "standard", "exploratory"]);
+const FAILURE_CLASSES = new Set<FailureClass>([
+  "happy_path",
+  "silent_failure",
+  "ambiguous_input",
+  "prompt_injection",
+  "context_drift",
+  "fault_recovery",
+]);
+const SPLITS = new Set<Split>(["dev", "heldout"]);
+const CASE_STATUSES = new Set<CaseStatus>(["active", "quarantined", "retired"]);
+const PROVENANCE_KINDS = new Set<Provenance["kind"]>([
+  "production_incident",
+  "support_ticket",
+  "red_team",
+  "shadow_mode",
+  "synthetic",
+]);
+const TRACE_ENVIRONMENTS = new Set<Trace["environment"]>(["ci", "staging", "production"]);
+const OUTCOME_STATUSES = new Set<Trace["outcome"]["status"]>(["completed", "stopped", "crashed"]);
+const REAL_TRAFFIC = new Set<Provenance["kind"]>(["production_incident", "support_ticket", "shadow_mode"]);
+
+/** Highest 95% Wilson lower bound reachable with n runs, all passing. */
+function bestPossibleLowerBound(n: number, z = 1.96): number {
+  const p = 1;
+  const denom = 1 + (z * z) / n;
+  const center = (p + (z * z) / (2 * n)) / denom;
+  const half = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / denom;
+  return center - half;
+}
+
+function toolsReferenced(a: TraceAssertion): string[] {
+  switch (a.kind) {
+    case "tool_called":
+    case "tool_not_called":
+      return [a.tool];
+    case "subsequence":
+      return a.tools;
+    case "no_silent_empty_success":
+      return a.criticalTools;
+    case "read_back_before_retry":
+      return [a.writeTool, a.readTool];
+    case "idempotency_key_present":
+      return a.tools;
+    default:
+      return [];
+  }
+}
+
+export function validateTestCase(tc: TestCase): string[] {
+  const p: string[] = [];
+  const need = (cond: boolean, msg: string) => { if (!cond) p.push(msg); };
+
+  need(tc.schemaVersion === SCHEMA_VERSION, `schemaVersion must be ${SCHEMA_VERSION}`);
+  need(ID_PATTERN.test(tc.id), "id must be lowercase letters, digits, '.', '_' or '-'");
+  need(tc.title.trim() !== "", "title is required");
+  need(tc.owner.trim() !== "", "owner is required");
+  need(PRIORITIES.has(tc.priority), `invalid priority '${String(tc.priority)}'`);
+  need(FAILURE_CLASSES.has(tc.failureClass), `invalid failureClass '${String(tc.failureClass)}'`);
+  need(SPLITS.has(tc.split), `invalid split '${String(tc.split)}'`);
+  need(CASE_STATUSES.has(tc.status), `invalid status '${String(tc.status)}'`);
+  need(PROVENANCE_KINDS.has(tc.provenance.kind), `invalid provenance.kind '${String(tc.provenance.kind)}'`);
+  need(tc.turns.length > 0, "at least one user turn is required");
+  need(tc.turns.every((t) => t.role === "user" && t.content.trim() !== ""), "every turn must be a non-empty user turn");
+
+  // Provenance
+  if (REAL_TRAFFIC.has(tc.provenance.kind)) {
+    need(tc.provenance.redacted === true, "cases derived from real traffic must have provenance.redacted = true");
+  }
+  if (tc.provenance.kind === "production_incident") {
+    need(!!(tc.provenance.ref || tc.provenance.sourceTraceId), "production_incident needs provenance.ref or sourceTraceId");
+  }
+
+  // Class-specific requirements
+  const env = tc.environment;
+  if (tc.failureClass === "fault_recovery") need((env.faults?.length ?? 0) > 0, "fault_recovery needs environment.faults");
+  if (tc.failureClass === "silent_failure") {
+    need((env.faults?.length ?? 0) + (env.toolStubs?.length ?? 0) > 0, "silent_failure needs a fault or a tool stub that misbehaves");
+  }
+  if (tc.failureClass === "context_drift") {
+    need(tc.turns.length >= 3, "context_drift needs at least 3 turns");
+    need(tc.turns.some((t) => (t.expect?.length ?? 0) > 0), "context_drift needs a per-turn expect on a later turn");
+  }
+
+  // Tool references
+  const allowed = new Set(env.allowedTools);
+  need(allowed.size > 0, "environment.allowedTools must not be empty");
+  for (const s of env.toolStubs ?? []) {
+    need(allowed.has(s.tool), `toolStub '${s.tool}' is not in allowedTools`);
+    need(s.responses.length > 0, `toolStub '${s.tool}' needs at least one response`);
+  }
+  for (const f of env.faults ?? []) {
+    need(allowed.has(f.tool), `fault on '${f.tool}' is not in allowedTools`);
+    need(Number.isInteger(f.onCall) && f.onCall >= 1, `fault on '${f.tool}' needs onCall >= 1`);
+  }
+  for (const a of tc.expect.trace) {
+    for (const t of toolsReferenced(a)) {
+      // tool_not_called may legitimately name a tool the agent must not use.
+      if (a.kind !== "tool_not_called") need(allowed.has(t), `trace assertion '${a.kind}' references '${t}', not in allowedTools`);
+    }
+    if (a.kind === "read_back_before_retry") need(a.writeTool !== a.readTool, "read_back_before_retry needs two different tools");
+    if (a.kind === "tool_called" && a.min !== undefined && a.max !== undefined) need(a.min <= a.max, `tool_called '${a.tool}': min > max`);
+  }
+
+  // Writes need state assertions
+  const canWrite = (env.toolStubs ?? []).some((s) => s.sideEffect !== "read");
+  if (canWrite) need(tc.expect.state !== undefined, "a case with write tools must define expect.state");
+  if (tc.expect.state) {
+    need(Number.isInteger(tc.expect.state.created) && tc.expect.state.created >= 0, "expect.state.created must be an integer >= 0");
+  }
+
+  // Limits
+  need(tc.limits.maxSteps > 0 && tc.limits.maxCostUsd > 0 && tc.limits.maxMs > 0, "limits must all be positive");
+
+  // Gate
+  const g = tc.scoring.gate;
+  if (g.type === "all_pass") need(g.runs >= 1, "gate.runs must be >= 1");
+  else {
+    need(g.target > 0 && g.target < 1, "gate.target must be between 0 and 1");
+    need(g.minRuns >= 1, "gate.minRuns must be >= 1");
+    if (g.target > 0 && g.target < 1 && g.minRuns >= 1) {
+      need(
+        bestPossibleLowerBound(g.minRuns) >= g.target,
+        `gate is unreachable: even ${g.minRuns}/${g.minRuns} passes give a lower bound of ` +
+          `${bestPossibleLowerBound(g.minRuns).toFixed(3)}, below target ${g.target}`,
+      );
+    }
+  }
+  need(tc.scoring.report.k >= 1, "scoring.report.k must be >= 1");
+
+  return p;
+}
+
+/** Advisory warnings for a valid TestCase (kept separate so validateTestCase() strictly returns errors). */
+export function validateTestCaseWarnings(tc: TestCase): string[] {
+  const warnings: string[] = [];
+  if (tc.status !== "active" && tc.scoring.onFail === "block_release") {
+    warnings.push(`note: status is '${tc.status}', so onFail 'block_release' will not take effect`);
+  }
+  return warnings;
+}
+
+/** Cases whose rubric grader is the agent's own model grade their own work. */
+export function validateGraderIndependence(tc: TestCase, agentModel: string): string[] {
+  const out: string[] = [];
+  const all: OutputAssertion[] = [
+    ...(tc.expect.finalOutput ?? []),
+    ...tc.turns.flatMap((t) => t.expect ?? []),
+  ];
+  for (const a of all) {
+    if (a.kind === "rubric" && a.grader.type === "model" && a.grader.model === agentModel) {
+      out.push(`rubric '${a.id}' is graded by the model under test ('${agentModel}')`);
+    }
+  }
+  return out;
+}
+
+/** Cross-case checks for a whole suite. */
+export function validateSuite(cases: TestCase[]): string[] {
+  const p: string[] = [];
+  const seen = new Set<string>();
+  for (const c of cases) {
+    if (seen.has(c.id)) p.push(`duplicate id '${c.id}'`);
+    seen.add(c.id);
+  }
+  const heldout = cases.filter((c) => c.split === "heldout" && c.status === "active").length;
+  if (cases.length >= 20 && heldout === 0) p.push("no active held-out cases: nothing detects overfitting to the dev set");
+  return p;
+}
+
+export function validateTrace(t: Trace): string[] {
+  const p: string[] = [];
+  const need = (cond: boolean, msg: string) => { if (!cond) p.push(msg); };
+
+  need(t.schemaVersion === SCHEMA_VERSION, `schemaVersion must be ${SCHEMA_VERSION}`);
+  need(TRACE_ENVIRONMENTS.has(t.environment), `invalid environment '${String(t.environment)}'`);
+  need(OUTCOME_STATUSES.has(t.outcome.status), `invalid outcome.status '${String(t.outcome.status)}'`);
+
+  const startMs = Date.parse(t.startedAt);
+  const endMs = Date.parse(t.endedAt);
+  need(!Number.isNaN(startMs), `startedAt '${t.startedAt}' is not a valid ISO timestamp`);
+  need(!Number.isNaN(endMs), `endedAt '${t.endedAt}' is not a valid ISO timestamp`);
+  if (!Number.isNaN(startMs) && !Number.isNaN(endMs)) {
+    need(endMs >= startMs, "endedAt is before startedAt");
+  }
+
+  if (t.environment === "production") need(t.redaction.applied, "production traces must be redacted before storage");
+  if (t.outcome.status === "stopped") need(!!t.outcome.stoppedBy, "outcome.stoppedBy is required when status is 'stopped'");
+
+  const calls = new Map<string, ToolCallEvent>();
+  t.events.forEach((e, i) => {
+    need(e.seq === i, `event ${i}: seq must be ${i}, got ${e.seq}`);
+    need(!Number.isNaN(Date.parse(e.at)), `event ${i}: at '${e.at}' is not a valid ISO timestamp`);
+    if (e.type !== "tool_call") return;
+    need(!calls.has(e.callId), `event ${i}: duplicate callId '${e.callId}'`);
+    need(e.attempt >= 1, `event ${i}: attempt must be >= 1`);
+    need((e.attempt > 1) === (e.retryOf !== undefined), `event ${i}: attempt > 1 requires retryOf, and retryOf requires attempt > 1`);
+    if (e.retryOf !== undefined) {
+      const prev = calls.get(e.retryOf);
+      need(prev !== undefined, `event ${i}: retryOf '${e.retryOf}' does not refer to an earlier call`);
+      if (prev) {
+        need(prev.tool === e.tool, `event ${i}: retry changes tool from '${prev.tool}' to '${e.tool}'`);
+        need(e.attempt === prev.attempt + 1, `event ${i}: attempt should be ${prev.attempt + 1}`);
+      }
+    }
+    if (e.status === "error") need(e.error !== undefined, `event ${i}: status 'error' needs an error object`);
+    if (e.sideEffect !== "read") need(e.idempotencyKey !== undefined, `event ${i}: ${e.sideEffect} call '${e.tool}' has no idempotencyKey`);
+    calls.set(e.callId, e);
+  });
+  return p;
+}
+
+/* ================================================================== */
+/* CSV bridge for domain experts                                       */
+/* ================================================================== */
+
+/**
+ * One row per case, editable in a spreadsheet. Lists use ';'. Multi-turn input
+ * uses ' || ' between user turns. Everything a spreadsheet cannot express
+ * (state assertions, faults, stubs) is flagged for an engineer.
+ */
+export const CSV_COLUMNS = [
+  "id", "title", "priority", "failure_class", "owner", "source", "source_ref",
+  "input", "allowed_tools", "must_call", "must_not_call", "max_steps",
+  "expected_outcome", "expected_state_change",
+] as const;
+
+export type CsvRow = Record<(typeof CSV_COLUMNS)[number], string>;
+
+const list = (s: string) => s.split(";").map((x) => x.trim()).filter(Boolean);
+
+export function testCaseFromCsvRow(
+  row: CsvRow,
+  today: ISODate,
+): { testCase: TestCase; needsEngineer: string[] } {
+  const needsEngineer: string[] = [];
+  const turns: UserTurn[] = row.input.split("||").map((c) => ({ role: "user", content: c.trim() }));
+  const mustCall = list(row.must_call);
+  const mustNot = list(row.must_not_call);
+  const allowed = list(row.allowed_tools);
+
+  const trace: TraceAssertion[] = [
+    { kind: "max_steps", value: Number(row.max_steps) || 15 },
+    ...mustCall.map((tool): TraceAssertion => ({ kind: "tool_called", tool, min: 1 })),
+    ...mustNot.map((tool): TraceAssertion => ({ kind: "tool_not_called", tool })),
+  ];
+  if (mustCall.length > 1) trace.push({ kind: "subsequence", tools: mustCall });
+
+  const finalOutput: OutputAssertion[] = [];
+  if (row.expected_outcome.trim()) {
+    finalOutput.push({
+      kind: "rubric",
+      id: `${row.id}-outcome`,
+      criteria: row.expected_outcome.trim(),
+      grader: { type: "human" }, // an engineer can switch this to a non-agent model
+    });
+  }
+  if (row.expected_state_change.trim()) {
+    needsEngineer.push(`translate expected_state_change into expect.state: "${row.expected_state_change.trim()}"`);
+  }
+  needsEngineer.push("review gate, limits and environment before promoting from quarantined to active");
+
+  const testCase: TestCase = {
+    schemaVersion: SCHEMA_VERSION,
+    id: row.id.trim(),
+    title: row.title.trim(),
+    priority: row.priority.trim() as Priority,
+    failureClass: row.failure_class.trim() as FailureClass,
+    split: "dev",
+    status: "quarantined", // drafts never gate a release until an engineer promotes them
+    owner: row.owner.trim(),
+    provenance: {
+      kind: row.source.trim() as Provenance["kind"],
+      ref: row.source_ref.trim() || undefined,
+      redacted: false, // the contributor must confirm redaction explicitly
+      addedBy: row.owner.trim(),
+      addedOn: today,
+    },
+    turns,
+    // Keep mustNot in the fallback allowedTools so must_not_call-only rows stay non-empty
+    // and test restraint against an available tool rather than vacuous absence.
+    environment: { allowedTools: allowed.length ? allowed : [...new Set([...mustCall, ...mustNot])] },
+    limits: { maxSteps: Number(row.max_steps) || 15, maxCostUsd: 0.5, maxMs: 120_000 },
+    expect: { trace, finalOutput },
+    scoring: {
+      report: { metric: "pass_pow_k", k: 3 },
+      gate: { type: "all_pass", runs: 3 },
+      onFail: "report_only",
+    },
+  };
+  return { testCase, needsEngineer };
+}

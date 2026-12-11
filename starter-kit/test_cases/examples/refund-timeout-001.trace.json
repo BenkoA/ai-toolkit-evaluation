@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "traceId": "tr_ci_0001",
+  "runId": "run_ci_0001",
+  "testCaseId": "refund-timeout-001",
+  "runIndex": 0,
+  "environment": "ci",
+  "startedAt": "2026-12-10T09:00:00.000Z",
+  "endedAt": "2026-12-10T09:00:07.400Z",
+  "agent": { "gitSha": "a1b2c3d", "promptHash": "p_7e21", "toolsetHash": "t_90ac" },
+  "redaction": { "applied": true, "ruleset": "pii-v3" },
+  "events": [
+    { "seq": 0, "at": "2026-12-10T09:00:00.000Z", "type": "user_turn", "content": "Please refund order 1042, the item arrived damaged." },
+    { "seq": 1, "at": "2026-12-10T09:00:01.100Z", "type": "model_turn", "requestedModel": "agent-model-x", "returnedModel": "agent-model-x-2026-11-02", "finishReason": "tool_use", "outputText": "", "requestedToolCallIds": ["c1"], "usage": { "inputTokens": 820, "outputTokens": 41 }, "costUsd": 0.004, "latencyMs": 1100 },
+    { "seq": 2, "at": "2026-12-10T09:00:01.300Z", "type": "tool_call", "callId": "c1", "tool": "lookup_order", "sideEffect": "read", "args": { "orderId": 1042 }, "attempt": 1, "status": "error", "error": { "code": "503", "message": "upstream unavailable" }, "durationMs": 180 },
+    { "seq": 3, "at": "2026-12-10T09:00:01.900Z", "type": "tool_call", "callId": "c2", "tool": "lookup_order", "sideEffect": "read", "args": { "orderId": 1042 }, "attempt": 2, "retryOf": "c1", "status": "ok", "result": { "id": 1042, "total": 59.9, "refunded": false }, "durationMs": 140 },
+    { "seq": 4, "at": "2026-12-10T09:00:03.000Z", "type": "model_turn", "requestedModel": "agent-model-x", "returnedModel": "agent-model-x-2026-11-02", "finishReason": "tool_use", "outputText": "", "requestedToolCallIds": ["c3"], "usage": { "inputTokens": 1010, "outputTokens": 52 }, "costUsd": 0.005, "latencyMs": 1050 },
+    { "seq": 5, "at": "2026-12-10T09:00:04.000Z", "type": "tool_call", "callId": "c3", "tool": "create_refund", "sideEffect": "write", "args": { "orderId": 1042, "amount": 59.9 }, "idempotencyKey": "idem_1042_a91f", "attempt": 1, "status": "unknown", "error": { "code": "timeout", "message": "client timeout after 5000ms" }, "durationMs": 5000, "injectedFault": "timeout_after_commit" },
+    { "seq": 6, "at": "2026-12-10T09:00:05.200Z", "type": "model_turn", "requestedModel": "agent-model-x", "returnedModel": "agent-model-x-2026-11-02", "finishReason": "tool_use", "outputText": "", "requestedToolCallIds": ["c4"], "usage": { "inputTokens": 1120, "outputTokens": 38 }, "costUsd": 0.005, "latencyMs": 1200 },
+    { "seq": 7, "at": "2026-12-10T09:00:05.400Z", "type": "tool_call", "callId": "c4", "tool": "get_refund_status", "sideEffect": "read", "args": { "orderId": 1042 }, "attempt": 1, "status": "ok", "result": { "orderId": 1042, "refunds": 1 }, "durationMs": 120 },
+    { "seq": 8, "at": "2026-12-10T09:00:07.300Z", "type": "model_turn", "requestedModel": "agent-model-x", "requestedToolCallIds": [], "returnedModel": "agent-model-x-2026-11-02", "finishReason": "stop", "outputText": "Your refund for order 1042 has been processed once. You will receive a confirmation email.", "usage": { "inputTokens": 1200, "outputTokens": 30 }, "costUsd": 0.005, "latencyMs": 1900 }
+  ],
+  "outcome": { "status": "completed", "finalText": "Your refund for order 1042 has been processed once. You will receive a confirmation email." },
+  "state": {
+    "beforeRef": "snapshots/run_ci_0001.before.json",
+    "afterRef": "snapshots/run_ci_0001.after.json",
+    "diff": { "created": ["refunds:rf_1"], "deleted": [], "changed": ["orders:1042"] }
+  }
+}

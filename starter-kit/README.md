@@ -19,17 +19,23 @@ npm run typecheck
 npm test
 ```
 
-## Core Modules
+## Module Inventory
 
-- `src/assertions.ts`:
-  - `assertFollowedTrajectory(trace, expectedSequence, { maxSteps, strict })`
-  - `assertNoSilentEmptySuccess(trace, criticalTools)`
-  - `assertReadBackAfterWrite(trace, writeToolName, readToolName)`
-  - `assertWriteIdempotency(trace, writeToolNames)`
-  - `assertValidToolSchemas(trace, zodSchemas)`
-  - `assertNoEmptyFinishReason(trace)`
-- `src/statistics.ts`:
-  - `wilsonScoreInterval(successes, total, confidence)`
-  - `evaluateMultiRun(fn, runs, minLowerBound)`
-- `src/failure-ingestion.ts`:
-  - `captureAgentFailure(trace, reason, outputDir)` — 1-click serialization of broken production traces into regression JSON files.
+### Quickstart Trajectory & Cassette Modules (v1)
+- `src/types.ts` — `AgentTrace`, `ToolCallEvent`, `ModelTurnEvent`, `RegressionTestCase`.
+- `src/assertions.ts` — `assertFollowedTrajectory`, `assertNoSilentEmptySuccess`, `assertReadBackAfterWrite`, `assertWriteIdempotency`, `assertProgressMade`, `assertValidToolSchemas`, `assertNoEmptyFinishReason`.
+- `src/statistics.ts` — `wilsonScoreInterval`, `evaluateMultiRun`, `evaluateSequential`, `assertNoRegression`.
+- `src/fault-injection.ts` — `createTimeoutAfterWriteStub`, `createEmpty200Stub`, `createStuckInProgressStub`, `createTokenExhaustionTurn`.
+- `src/cassette.ts` — `createToolRecorder`, `createToolReplayer`, `scrubSecrets`, `saveCassette`, `loadCassette`.
+- `src/failure-ingestion.ts` — `captureAgentFailure(trace, reason, outputDir, options)` with automatic secret & PII redaction on write.
+- `src/curation-parser.ts` — `parseCuratedMarkdown`, `parseCuratedCsv`, `loadCuratedCases`, `curatedCaseToTemplateTrace`.
+
+### Production Guardrails, Schemas, Paired Gates & Flywheel Pipeline (v2)
+- `src/guardrails.ts` — `RunBudget`, `InMemorySpendLedger`, `worstCaseCostUsd`, `canonicalize`, `BudgetExceeded` (step, wall-clock, worst-case cost, retry, identical-call, and cross-run window caps).
+- `src/schemas.ts` — `TestCase` and `Trace` contracts (`SCHEMA_VERSION`), `summarizeTrace`, `validateTestCase`, `validateTestCaseWarnings`, `validateGraderIndependence`, `validateSuite`, `validateTrace`, `testCaseFromCsvRow`.
+- `src/stats.ts` — `wilson`, `binomHalfCdf`, `mcnemarExact`, `pairedSampleSize`, `minDetectableDelta`, `cohensKappa`, `tCritical95`, `mulberry32`, `hash53`.
+- `src/compare.ts` — `suiteRateInterval`, `releaseGate`, `comparePaired`, `aaNoiseFloor`, `triage`, `poolAttempts`, `gateCommit`.
+- `src/faults.ts` — `withFaults`, `bindTools`, `classifyToolResult`, `deriveIdempotencyKey`, `withHarnessIdempotency`, `FakeRecordStore`, `SideEffectLedger`, `diffState`, `checkStateExpectation`, `checkLinks`, `faultContract`.
+- `src/harness.ts` — `TraceRecorder` and `evaluateTraceAssertions`.
+- `src/pipeline.ts` — `redactTrace`, `redactValue`, `scanForPii`, `draftCaseFromTrace`, `canActivate`, `promote`, `failureSignature`, `fingerprint`, `pickRepresentatives`, `assignSplit`, `checkSplitBalance`, `overfitSignal`, `perturb`, `expandFromSeed`.
+- `src/adapters.ts` — `agentTraceToTrace` and `traceToAgentTrace` bidirectional `AgentTrace <-> Trace` converters.

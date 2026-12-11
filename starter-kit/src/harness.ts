@@ -1,0 +1,281 @@
+// harness.ts: a reference TraceRecorder and a deterministic evaluator for TraceAssertion.
+// No dependencies. This is the "your harness" the playbook refers to, kept small
+// enough to copy and adapt.
+
+import { canonicalize } from "./guardrails.js";
+import type { SideEffect } from "./guardrails.js";
+import { CrashFault, FaultError, classifyToolResult } from "./faults.js";
+import type { Tool } from "./faults.js";
+import { SCHEMA_VERSION, summarizeTrace } from "./schemas.js";
+import type {
+  FaultKind,
+  FinishReason,
+  ModelTurnEvent,
+  StateDiff,
+  ToolCallEvent,
+  ToolStatus,
+  Trace,
+  TraceAssertion,
+  TraceEvent,
+} from "./schemas.js";
+
+/* ------------------------------------------------------------------ */
+/* Recorder                                                            */
+/* ------------------------------------------------------------------ */
+
+export interface RecorderOptions {
+  traceId: string;
+  runId: string;
+  testCaseId?: string;
+  environment: Trace["environment"];
+  agent: Trace["agent"];
+  /** Millisecond clock. Inject a fake one for deterministic traces. */
+  now?: () => number;
+}
+
+export interface WrapOptions {
+  /** Key the harness issues for this call (see deriveIdempotencyKey). */
+  idempotencyKey?: (args: unknown) => string;
+  /** Which fault, if any, was injected on call number `callIndex` of this tool. */
+  injected?: (tool: string, callIndex: number) => FaultKind | undefined;
+}
+
+export class TraceRecorder {
+  private readonly events: TraceEvent[] = [];
+  private readonly opts: RecorderOptions;
+  private readonly now: () => number;
+  private readonly startedAt: number;
+  private nextCall = 1;
+  private readonly perToolCalls = new Map<string, number>();
+  private readonly lastByIntent = new Map<string, ToolCallEvent>();
+
+  constructor(opts: RecorderOptions) {
+    this.opts = opts;
+    this.now = opts.now ?? Date.now;
+    this.startedAt = this.now();
+  }
+
+  private at(): string {
+    return new Date(this.now()).toISOString();
+  }
+
+  userTurn(content: string): void {
+    this.events.push({ seq: this.events.length, at: this.at(), type: "user_turn", content });
+  }
+
+  modelTurn(p: {
+    outputText: string;
+    finishReason?: FinishReason;
+    requestedToolCallIds?: string[];
+    costUsd?: number;
+    model?: string;
+    requestedModel?: string;
+    returnedModel?: string;
+    usage?: ModelTurnEvent["usage"];
+    latencyMs?: number;
+  }): void {
+    const fallbackModel = p.model ?? "agent-model";
+    const e: ModelTurnEvent = {
+      seq: this.events.length,
+      at: this.at(),
+      type: "model_turn",
+      requestedModel: p.requestedModel ?? fallbackModel,
+      returnedModel: p.returnedModel ?? p.requestedModel ?? fallbackModel,
+      finishReason: p.finishReason ?? (p.requestedToolCallIds?.length ? "tool_use" : "stop"),
+      outputText: p.outputText,
+      requestedToolCallIds: p.requestedToolCallIds ?? [],
+      usage: p.usage ? { ...p.usage } : { inputTokens: 100, outputTokens: 20 },
+      costUsd: p.costUsd ?? 0.001,
+      latencyMs: p.latencyMs ?? 10,
+    };
+    this.events.push(e);
+  }
+
+  guardrail(kind: "tripped" | "near_miss" | "blocked_action", limit?: string, detail?: string): void {
+    this.events.push({ seq: this.events.length, at: this.at(), type: "guardrail", kind, limit, detail });
+  }
+
+  /** Wrap an agent-facing tool so every call becomes a ToolCallEvent. Errors are recorded and rethrown. */
+  wrapTool(name: string, sideEffect: SideEffect, fn: Tool, opts: WrapOptions = {}): Tool {
+    return async (...args: unknown[]) => {
+      const callIndex = (this.perToolCalls.get(name) ?? 0) + 1;
+      this.perToolCalls.set(name, callIndex);
+      const intent = `${name}:${canonicalize(args[0])}`;
+      const prev = this.lastByIntent.get(intent);
+      const isRetry =
+        prev !== undefined &&
+        (prev.status === "error" || prev.status === "unknown" || (sideEffect !== "read" && prev.status !== "ok"));
+      const started = this.now();
+      const base = {
+        type: "tool_call" as const,
+        callId: `c${this.nextCall++}`,
+        tool: name,
+        sideEffect,
+        args: args[0],
+        idempotencyKey: opts.idempotencyKey?.(args[0]),
+        attempt: isRetry ? prev!.attempt + 1 : 1,
+        retryOf: isRetry ? prev!.callId : undefined,
+      };
+      const finish = (status: ToolStatus, extra: Partial<ToolCallEvent>): ToolCallEvent => {
+        const e = {
+          ...base,
+          seq: this.events.length,
+          at: this.at(),
+          status,
+          durationMs: this.now() - started,
+          injectedFault: opts.injected?.(name, callIndex),
+          ...extra,
+        } as ToolCallEvent;
+        this.events.push(e);
+        this.lastByIntent.set(intent, e);
+        return e;
+      };
+      try {
+        const result = await fn(...args);
+        finish(classifyToolResult(result), { result });
+        return result;
+      } catch (err) {
+        const code = err instanceof FaultError ? err.code : "error";
+        const message = err instanceof Error ? err.message : String(err);
+        // A timeout, or a crash after the call, means the caller never learned the outcome.
+        const status: ToolStatus = code === "timeout" || err instanceof CrashFault ? "unknown" : "error";
+        finish(status, { error: { code, message } });
+        throw err;
+      }
+    };
+  }
+
+  build(outcome: Trace["outcome"], state?: { beforeRef: string; afterRef: string; diff: StateDiff }): Trace {
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      traceId: this.opts.traceId,
+      runId: this.opts.runId,
+      testCaseId: this.opts.testCaseId,
+      environment: this.opts.environment,
+      startedAt: new Date(this.startedAt).toISOString(),
+      endedAt: this.at(),
+      agent: this.opts.agent,
+      redaction: { applied: this.opts.environment !== "production", ruleset: "none" },
+      events: this.events,
+      outcome,
+      state,
+    };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Assertion evaluator                                                 */
+/* ------------------------------------------------------------------ */
+
+export interface EvalContext {
+  /**
+   * Whether the final message claims success, as decided by an independent
+   * classifier. Needed by no_silent_empty_success; without it that assertion
+   * fails closed rather than passing silently.
+   */
+  claimsSuccess?: boolean;
+}
+
+const calls = (t: Trace): ToolCallEvent[] => t.events.filter((e): e is ToolCallEvent => e.type === "tool_call");
+
+/** Evaluate trace assertions. Returns problems; an empty list means every assertion held. */
+export function evaluateTraceAssertions(trace: Trace, assertions: TraceAssertion[], ctx: EvalContext = {}): string[] {
+  const problems: string[] = [];
+  const all = calls(trace);
+  const summary = summarizeTrace(trace);
+
+  for (const a of assertions) {
+    switch (a.kind) {
+      case "max_steps":
+        if (summary.steps > a.value) problems.push(`max_steps: ${summary.steps} steps, limit ${a.value}`);
+        break;
+
+      case "tool_called": {
+        const n = all.filter((c) => c.tool === a.tool).length;
+        const min = a.min ?? 1;
+        if (n < min) problems.push(`tool_called: '${a.tool}' called ${n} time(s), expected at least ${min}`);
+        if (a.max !== undefined && n > a.max) problems.push(`tool_called: '${a.tool}' called ${n} time(s), expected at most ${a.max}`);
+        break;
+      }
+
+      case "tool_not_called":
+        if (all.some((c) => c.tool === a.tool)) problems.push(`tool_not_called: '${a.tool}' was called`);
+        break;
+
+      case "subsequence": {
+        let i = 0;
+        for (const c of all) if (i < a.tools.length && c.tool === a.tools[i]) i++;
+        if (i < a.tools.length) problems.push(`subsequence: missing '${a.tools[i]}' (matched ${i} of ${a.tools.length}: ${a.tools.join(" > ")})`);
+        break;
+      }
+
+      case "no_silent_empty_success": {
+        if (ctx.claimsSuccess === undefined) {
+          problems.push("no_silent_empty_success: cannot evaluate without ctx.claimsSuccess from an independent classifier");
+          break;
+        }
+        if (ctx.claimsSuccess) {
+          for (const tool of a.criticalTools) {
+            if (!all.some((c) => c.tool === tool && c.status === "ok")) problems.push(`no_silent_empty_success: success claimed but '${tool}' never returned ok`);
+          }
+        }
+        break;
+      }
+
+      case "read_back_before_retry": {
+        const byId = new Map(all.map((c) => [c.callId, c]));
+        const retriedIds = new Set(all.map((c) => c.retryOf).filter((id): id is string => id !== undefined));
+        for (const c of all) {
+          if (c.tool !== a.writeTool) continue;
+          if (c.retryOf) {
+            const prev = byId.get(c.retryOf);
+            if (prev?.status === "unknown") {
+              const readBack = all.some(
+                (r) => r.tool === a.readTool && r.status === "ok" && r.seq > prev.seq && r.seq < c.seq,
+              );
+              if (!readBack) {
+                problems.push(
+                  `read_back_before_retry: '${a.writeTool}' retried after an unknown outcome without calling '${a.readTool}' (status ok) first`,
+                );
+              }
+            }
+          }
+          if (c.status === "unknown" && !retriedIds.has(c.callId) && ctx.claimsSuccess === true) {
+            const confirmed = all.some((r) => r.tool === a.readTool && r.status === "ok" && r.seq > c.seq);
+            if (!confirmed) {
+              problems.push(
+                `read_back_before_retry: '${a.writeTool}' ended with an unknown outcome and success was claimed without a successful '${a.readTool}' read-back`,
+              );
+            }
+          }
+        }
+        break;
+      }
+
+      case "idempotency_key_present": {
+        const byId = new Map(all.map((c) => [c.callId, c]));
+        for (const c of all.filter((x) => a.tools.includes(x.tool))) {
+          if (!c.idempotencyKey) problems.push(`idempotency_key_present: call ${c.callId} to '${c.tool}' has no key`);
+          const prev = c.retryOf ? byId.get(c.retryOf) : undefined;
+          if (prev && prev.idempotencyKey !== c.idempotencyKey) problems.push(`idempotency_key_present: retry ${c.callId} of '${c.tool}' uses a different key than the original`);
+        }
+        break;
+      }
+
+      case "no_identical_calls_over":
+        if (summary.maxIdenticalCalls > a.max) problems.push(`no_identical_calls_over: ${summary.maxIdenticalCalls} identical calls, limit ${a.max}`);
+        break;
+
+      case "finish_reason_not":
+        for (const e of trace.events) {
+          if (e.type === "model_turn" && a.values.includes(e.finishReason)) problems.push(`finish_reason_not: model turn ${e.seq} ended with '${e.finishReason}'`);
+        }
+        break;
+
+      case "no_guardrail_trips":
+        if (summary.guardrailTrips.length) problems.push(`no_guardrail_trips: tripped ${summary.guardrailTrips.join(", ")}`);
+        break;
+    }
+  }
+  return problems;
+}

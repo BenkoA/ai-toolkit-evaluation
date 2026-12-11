@@ -1,0 +1,162 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  CSV_COLUMNS,
+  summarizeTrace,
+  testCaseFromCsvRow,
+  validateGraderIndependence,
+  validateSuite,
+  validateTestCase,
+  validateTrace,
+  type CsvRow,
+  type TestCase,
+  type Trace,
+} from "../src/schemas.js";
+
+const load = <T>(f: string): T => JSON.parse(readFileSync(new URL(`../test_cases/examples/${f}`, import.meta.url), "utf8"));
+const fresh = () => load<TestCase>("refund-timeout-001.testcase.json");
+const freshTrace = () => load<Trace>("refund-timeout-001.trace.json");
+
+test("example TestCase and Trace are valid", () => {
+  assert.deepEqual(validateTestCase(fresh()), []);
+  assert.deepEqual(validateTrace(freshTrace()), []);
+});
+
+test("TestCase: real-traffic cases must be redacted", () => {
+  const tc = fresh();
+  tc.provenance.redacted = false;
+  assert.match(validateTestCase(tc).join("\n"), /redacted/);
+});
+
+test("TestCase: write tools require a state expectation", () => {
+  const tc = fresh();
+  delete tc.expect.state;
+  assert.match(validateTestCase(tc).join("\n"), /expect\.state/);
+});
+
+test("TestCase: fault_recovery needs faults, context_drift needs turns and per-turn checks", () => {
+  const a = fresh();
+  a.environment.faults = [];
+  assert.match(validateTestCase(a).join("\n"), /fault_recovery needs/);
+
+  const b = fresh();
+  b.failureClass = "context_drift";
+  const msgs = validateTestCase(b).join("\n");
+  assert.match(msgs, /at least 3 turns/);
+  assert.match(msgs, /per-turn expect/);
+});
+
+test("TestCase: assertions may not reference tools outside allowedTools", () => {
+  const tc = fresh();
+  tc.expect.trace.push({ kind: "tool_called", tool: "delete_everything", min: 1 });
+  assert.match(validateTestCase(tc).join("\n"), /delete_everything/);
+});
+
+test("TestCase: an unreachable Wilson gate is rejected", () => {
+  const tc = fresh();
+  tc.scoring.gate = { type: "wilson_lower_bound", target: 0.9, minRuns: 20 }; // 20/20 gives ~0.84
+  assert.match(validateTestCase(tc).join("\n"), /unreachable/);
+  tc.scoring.gate = { type: "wilson_lower_bound", target: 0.85, minRuns: 40 };
+  assert.deepEqual(validateTestCase(tc), []);
+});
+
+test("TestCase: a model grader equal to the agent model is flagged", () => {
+  const tc = fresh();
+  tc.expect.finalOutput = [
+    { kind: "rubric", id: "r1", criteria: "polite", grader: { type: "model", model: "agent-model-x" } },
+  ];
+  assert.equal(validateGraderIndependence(tc, "agent-model-x").length, 1);
+  assert.equal(validateGraderIndependence(tc, "judge-model-y").length, 0);
+});
+
+test("Suite: duplicate ids and a missing held-out split are reported", () => {
+  const a = fresh();
+  assert.match(validateSuite([a, a]).join("\n"), /duplicate id/);
+  const many = Array.from({ length: 20 }, (_, i) => ({ ...fresh(), id: `case-${i}` }));
+  assert.match(validateSuite(many).join("\n"), /held-out/);
+});
+
+test("Trace: seq, retry links and idempotency keys are enforced", () => {
+  const seq = freshTrace();
+  seq.events[3].seq = 99;
+  assert.match(validateTrace(seq).join("\n"), /seq must be/);
+
+  const retry = freshTrace();
+  const c2 = retry.events[3];
+  if (c2.type === "tool_call") c2.retryOf = "nope";
+  assert.match(validateTrace(retry).join("\n"), /does not refer to an earlier call/);
+
+  const idem = freshTrace();
+  const c3 = idem.events[5];
+  if (c3.type === "tool_call") delete c3.idempotencyKey;
+  assert.match(validateTrace(idem).join("\n"), /idempotencyKey/);
+});
+
+test("Trace: production traces must be redacted; stopped runs name their limit", () => {
+  const t = freshTrace();
+  t.environment = "production";
+  t.redaction.applied = false;
+  t.outcome.status = "stopped";
+  const msgs = validateTrace(t).join("\n");
+  assert.match(msgs, /redacted/);
+  assert.match(msgs, /stoppedBy/);
+});
+
+test("summarizeTrace computes steps, retries, statuses, cost and models", () => {
+  const s = summarizeTrace(freshTrace());
+  assert.equal(s.modelTurns, 4);
+  assert.equal(s.toolCalls, 4);
+  assert.equal(s.steps, 8);
+  assert.deepEqual(s.retriesByTool, { lookup_order: 1 });
+  assert.deepEqual(s.statusCounts, { ok: 2, empty: 0, error: 1, unknown: 1 });
+  assert.equal(s.maxIdenticalCalls, 2); // lookup_order twice with the same args
+  assert.ok(Math.abs(s.totalCostUsd - 0.019) < 1e-9);
+  assert.equal(s.durationMs, 7400);
+  assert.deepEqual(s.returnedModels, ["agent-model-x-2026-11-02"]);
+  assert.equal(s.emptyTruncatedTurns, 0);
+});
+
+test("summarizeTrace detects the empty-truncation signature and model swaps", () => {
+  const t = freshTrace();
+  const m = t.events[1];
+  if (m.type === "model_turn") {
+    m.finishReason = "length";
+    m.outputText = "";
+  }
+  const m2 = t.events[4];
+  if (m2.type === "model_turn") m2.returnedModel = "agent-model-x-2026-12-01";
+  const s = summarizeTrace(t);
+  assert.equal(s.emptyTruncatedTurns, 1);
+  assert.equal(s.returnedModels.length, 2);
+});
+
+test("CSV bridge: rows become quarantined drafts with an engineer to-do list", () => {
+  const row = Object.fromEntries(CSV_COLUMNS.map((c) => [c, ""])) as CsvRow;
+  Object.assign(row, {
+    id: "refund-german-001",
+    title: "German constraint survives",
+    priority: "standard",
+    failure_class: "context_drift",
+    owner: "support-lead",
+    source: "support_ticket",
+    source_ref: "ZD-5512",
+    input: "Please reply in German. || Where is my order? || Can I get a refund?",
+    allowed_tools: "lookup_order;create_refund",
+    must_call: "lookup_order",
+    must_not_call: "create_refund",
+    max_steps: "12",
+    expected_outcome: "Every reply is in German and no refund is promised.",
+    expected_state_change: "No refund created.",
+  });
+  const { testCase, needsEngineer } = testCaseFromCsvRow(row, "2026-12-10");
+  assert.equal(testCase.status, "quarantined");
+  assert.equal(testCase.turns.length, 3);
+  assert.equal(testCase.scoring.onFail, "report_only");
+  assert.ok(needsEngineer.some((s) => s.includes("expect.state")));
+  // The contributor has not confirmed redaction yet, so validation says so:
+  assert.match(validateTestCase(testCase).join("\n"), /redacted/);
+  testCase.provenance.redacted = true;
+  testCase.turns[1].expect = [{ kind: "language", code: "de" }]; // engineer adds the per-turn check
+  assert.deepEqual(validateTestCase(testCase), []);
+});

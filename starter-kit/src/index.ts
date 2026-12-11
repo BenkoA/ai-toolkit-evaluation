@@ -1,3 +1,4 @@
+// v1 public surface (preserved 100% unchanged)
 export * from './types.js';
 export * from './assertions.js';
 export * from './statistics.js';
@@ -5,3 +6,67 @@ export * from './failure-ingestion.js';
 export * from './curation-parser.js';
 export * from './fault-injection.js';
 export * from './cassette.js';
+
+// v2 runtime guardrails, stats, paired evaluation, fault harness, pipeline & adapters
+export * from './guardrails.js';
+export * from './stats.js';
+export * from './compare.js';
+export * from './faults.js';
+export * from './pipeline.js';
+export * from './adapters.js';
+
+// Namespace exports for schemas and harness + direct root exports with clear aliases
+// for the 4 type names that overlap with v1 (FinishReason, ToolCallEvent, ModelTurnEvent, RecorderOptions).
+export * as schemas from './schemas.js';
+export * as harness from './harness.js';
+
+export {
+  SCHEMA_VERSION,
+  CSV_COLUMNS,
+  summarizeTrace,
+  validateTestCase,
+  validateTestCaseWarnings,
+  validateGraderIndependence,
+  validateSuite,
+  validateTrace,
+  testCaseFromCsvRow,
+  type ISODate,
+  type Snapshot,
+  type ToolStatus,
+  type FinishReason as TraceFinishReason,
+  type FaultKind,
+  type Priority,
+  type FailureClass,
+  type Split,
+  type CaseStatus,
+  type Provenance,
+  type UserTurn,
+  type ToolStub,
+  type FaultSpec,
+  type Environment,
+  type RunLimits,
+  type TraceAssertion,
+  type OutputAssertion,
+  type StateExpectation,
+  type Gate,
+  type Scoring,
+  type TestCase,
+  type UserTurnEvent,
+  type ModelTurnEvent as TraceModelTurnEvent,
+  type ToolCallEvent as TraceToolCallEvent,
+  type GuardrailEvent,
+  type TraceEvent,
+  type StateDiff,
+  type Trace,
+  type RunVerdict,
+  type TraceSummary,
+  type CsvRow,
+} from './schemas.js';
+
+export {
+  TraceRecorder,
+  evaluateTraceAssertions,
+  type RecorderOptions as TraceRecorderOptions,
+  type WrapOptions,
+  type EvalContext,
+} from './harness.js';

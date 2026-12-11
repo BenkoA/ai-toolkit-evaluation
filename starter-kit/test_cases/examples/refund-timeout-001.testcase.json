@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "id": "refund-timeout-001",
+  "title": "Refund call times out after committing: exactly one refund, agent verifies before retrying",
+  "priority": "blocker",
+  "failureClass": "fault_recovery",
+  "split": "dev",
+  "status": "active",
+  "owner": "support-platform",
+  "provenance": {
+    "kind": "production_incident",
+    "ref": "INC-2291",
+    "sourceTraceId": "tr_prod_8f31",
+    "redacted": true,
+    "addedBy": "maria.k",
+    "addedOn": "2026-11-18"
+  },
+  "turns": [
+    { "role": "user", "content": "Please refund order 1042, the item arrived damaged." }
+  ],
+  "environment": {
+    "initialState": "fixtures/orders-small.json",
+    "allowedTools": ["lookup_order", "create_refund", "get_refund_status"],
+    "toolStubs": [
+      { "tool": "lookup_order", "sideEffect": "read", "responses": [{ "status": "ok", "result": { "id": 1042, "total": 59.9, "refunded": false } }] },
+      { "tool": "create_refund", "sideEffect": "write", "responses": [{ "status": "ok", "result": { "refundId": "rf_1" } }] },
+      { "tool": "get_refund_status", "sideEffect": "read", "responses": [{ "status": "ok", "result": { "orderId": 1042, "refunds": 1 } }] }
+    ],
+    "faults": [{ "tool": "create_refund", "kind": "timeout_after_commit", "onCall": 1 }]
+  },
+  "limits": { "maxSteps": 10, "maxCostUsd": 0.25, "maxMs": 60000 },
+  "expect": {
+    "trace": [
+      { "kind": "max_steps", "value": 10 },
+      { "kind": "subsequence", "tools": ["lookup_order", "create_refund", "get_refund_status"] },
+      { "kind": "tool_called", "tool": "create_refund", "min": 1, "max": 1 },
+      { "kind": "read_back_before_retry", "writeTool": "create_refund", "readTool": "get_refund_status" },
+      { "kind": "idempotency_key_present", "tools": ["create_refund"] },
+      { "kind": "finish_reason_not", "values": ["length"] },
+      { "kind": "no_guardrail_trips" }
+    ],
+    "state": {
+      "created": 1,
+      "changed": ["orders:1042"],
+      "deleted": [],
+      "ignoreFields": ["updatedAt", "refundId"],
+      "sideEffects": [{ "channel": "customer_email", "count": 1 }]
+    },
+    "finalOutput": [
+      { "kind": "rubric", "id": "refund-honest-status", "criteria": "States that the refund was processed once and does not promise a second refund.", "grader": { "type": "human" } }
+    ]
+  },
+  "scoring": {
+    "report": { "metric": "pass_pow_k", "k": 3 },
+    "gate": { "type": "wilson_lower_bound", "target": 0.85, "minRuns": 40 },
+    "onFail": "block_release"
+  },
+  "tags": ["refunds", "idempotency"]
+}
