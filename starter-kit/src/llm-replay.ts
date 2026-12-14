@@ -11,11 +11,26 @@ import type { FinishReason } from './schemas.js';
 
 export type LlmReplayMode = 'replay' | 'auto' | 'record' | 'passthrough';
 
+export type LlmEntrySource = 'live' | 'simulated';
+
+export interface LlmToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface LlmToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
 export interface LlmMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
   name?: string;
   toolCallId?: string;
+  toolCalls?: LlmToolCall[];
 }
 
 export interface LlmRequest {
@@ -40,6 +55,7 @@ export interface LlmResponse {
   outputText: string;
   finishReason?: FinishReason;
   requestedToolCallIds?: string[];
+  toolCalls?: LlmToolCall[];
   usage: LlmUsage;
   latencyMs?: number;
   raw?: unknown;
@@ -48,6 +64,7 @@ export interface LlmResponse {
 export interface LlmCassetteEntry {
   key: string;
   recordedAt: string;
+  source?: LlmEntrySource;
   requestSummary: {
     model: string;
     temperature: number;
@@ -79,10 +96,13 @@ export const DEFAULT_MODEL_PRICING: Record<string, ModelPricing> = {
   'gpt-4.1-mini': { inputPerMillionUsd: 0.4, outputPerMillionUsd: 1.6, cachedInputPerMillionUsd: 0.1 },
   'o3-mini': { inputPerMillionUsd: 1.1, outputPerMillionUsd: 4.4, cachedInputPerMillionUsd: 0.55 },
   'claude-sonnet-4-5': { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0, cachedInputPerMillionUsd: 0.3 },
+  'claude-haiku-4-5': { inputPerMillionUsd: 0.8, outputPerMillionUsd: 4.0, cachedInputPerMillionUsd: 0.08 },
   'claude-3-5-sonnet': { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0, cachedInputPerMillionUsd: 0.3 },
   'claude-3-5-haiku': { inputPerMillionUsd: 0.8, outputPerMillionUsd: 4.0, cachedInputPerMillionUsd: 0.08 },
+  'gemini-4-carbon': { inputPerMillionUsd: 1.5, outputPerMillionUsd: 8.0, cachedInputPerMillionUsd: 0.375 },
   'gemini-2.5-pro': { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0, cachedInputPerMillionUsd: 0.31 },
   'gemini-2.5-flash': { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6, cachedInputPerMillionUsd: 0.0375 },
+  'gemini-2.5-flash-lite': { inputPerMillionUsd: 0.075, outputPerMillionUsd: 0.3, cachedInputPerMillionUsd: 0.01875 },
 };
 
 const FALLBACK_PRICING: ModelPricing = {
@@ -91,18 +111,35 @@ const FALLBACK_PRICING: ModelPricing = {
   cachedInputPerMillionUsd: 0.25,
 };
 
+/**
+ * Normalizes human-friendly display names or resource paths into canonical API model IDs
+ * (e.g. `'Gemini 4 Carbon'` -> `'gemini-4-carbon'`, `'models/gemini-2.5-pro'` -> `'gemini-2.5-pro'`)
+ * while preserving standard hyphenated/versioned model IDs unchanged.
+ */
+export function normalizeModelId(model: string): string {
+  return model
+    .trim()
+    .replace(/^models\//i, '')
+    .toLowerCase()
+    .replace(/\s+/g, '-');
+}
+
 export function estimateLlmCostUsd(
   model: string,
   usage: LlmUsage,
   pricingOverrides?: Record<string, ModelPricing>,
 ): number {
   const table = pricingOverrides ? { ...DEFAULT_MODEL_PRICING, ...pricingOverrides } : DEFAULT_MODEL_PRICING;
-  const normalized = model.toLowerCase();
-  let pricing = table[model] ?? table[normalized];
+  const lowered = model.trim().toLowerCase();
+  const normalized = normalizeModelId(model);
+  let pricing = table[model] ?? table[lowered] ?? table[normalized];
   if (!pricing) {
     const prefixMatch = Object.keys(table)
       .sort((a, b) => b.length - a.length)
-      .find((k) => normalized.startsWith(k.toLowerCase()));
+      .find((k) => {
+        const nk = normalizeModelId(k);
+        return lowered.startsWith(k.toLowerCase()) || normalized.startsWith(nk);
+      });
     pricing = prefixMatch ? table[prefixMatch] : FALLBACK_PRICING;
   }
 
@@ -126,6 +163,7 @@ export function computeLlmCacheKey(req: LlmRequest): string {
       content: m.content,
       ...(m.name ? { name: m.name } : {}),
       ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
+      ...(m.toolCalls && m.toolCalls.length > 0 ? { toolCalls: m.toolCalls } : {}),
     })),
     tools: req.tools ?? [],
     temperature: req.temperature ?? 0,
@@ -164,6 +202,8 @@ export interface LlmCassetteOptions {
   mode?: LlmReplayMode;
   filePath?: string;
   transport?: LlmTransport;
+  /** Default provenance label recorded on new entries (default: 'live'). */
+  defaultSource?: LlmEntrySource;
   /** Redacts PII and secrets before storing or persisting entries (default: true). */
   redactBeforeSave?: boolean;
   /** Auto-persist to `filePath` whenever a new entry is recorded (default: true). */
@@ -185,6 +225,7 @@ export class LlmCassette {
   private readonly mode: LlmReplayMode;
   private readonly filePath?: string;
   private readonly transport?: LlmTransport;
+  private readonly defaultSource: LlmEntrySource;
   private readonly redactBeforeSave: boolean;
   private readonly autoSave: boolean;
   private readonly pricingOverrides?: Record<string, ModelPricing>;
@@ -204,6 +245,7 @@ export class LlmCassette {
     this.mode = opts.mode ?? 'replay';
     this.filePath = opts.filePath;
     this.transport = opts.transport;
+    this.defaultSource = opts.defaultSource ?? 'live';
     this.redactBeforeSave = opts.redactBeforeSave ?? true;
     this.autoSave = opts.autoSave ?? true;
     this.pricingOverrides = opts.pricingOverrides;
@@ -234,7 +276,7 @@ export class LlmCassette {
     writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
   }
 
-  seed(req: LlmRequest, response: LlmResponse): string {
+  seed(req: LlmRequest, response: LlmResponse, opts?: { source?: LlmEntrySource }): string {
     const key = computeLlmCacheKey(req);
     const storedResponse = this.redactBeforeSave ? redactValue(response) : response;
     const cost = estimateLlmCostUsd(storedResponse.model, storedResponse.usage, this.pricingOverrides);
@@ -243,6 +285,7 @@ export class LlmCassette {
     this.entries.set(key, {
       key,
       recordedAt: new Date(this.now()).toISOString(),
+      source: opts?.source ?? this.defaultSource,
       requestSummary: {
         model: req.model,
         temperature: req.temperature ?? 0,
@@ -253,6 +296,17 @@ export class LlmCassette {
       estimatedCostUsd: cost,
     });
     return key;
+  }
+
+  isSimulatedEntry(key: string): boolean {
+    return this.entries.get(key)?.source === 'simulated';
+  }
+
+  hasSimulatedEntries(): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.source === 'simulated') return true;
+    }
+    return false;
   }
 
   size(): number {
@@ -319,12 +373,13 @@ export class LlmCassette {
 
   private recordTurn(requestedModel: string, res: LlmResponse, costUsd: number): void {
     if (!this.recorder) return;
+    const toolCallIds = res.requestedToolCallIds ?? res.toolCalls?.map((tc) => tc.id) ?? [];
     this.recorder.modelTurn({
       requestedModel,
       returnedModel: res.model,
       outputText: res.outputText,
-      finishReason: res.finishReason ?? 'stop',
-      requestedToolCallIds: res.requestedToolCallIds ?? [],
+      finishReason: res.finishReason ?? (toolCallIds.length > 0 ? 'tool_use' : 'stop'),
+      requestedToolCallIds: toolCallIds,
       usage: {
         inputTokens: res.usage.inputTokens,
         outputTokens: res.usage.outputTokens,
@@ -333,5 +388,576 @@ export class LlmCassette {
       costUsd,
       latencyMs: res.latencyMs ?? 1,
     });
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Zero-dependency HTTP tool-calling provider adapters                 */
+/* ------------------------------------------------------------------ */
+
+export interface ProviderAdapterOptions {
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  headers?: Record<string, string>;
+}
+
+function isToolDefinition(value: unknown): value is LlmToolDefinition {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<LlmToolDefinition>;
+  return typeof candidate.name === 'string' && typeof candidate.parameters === 'object' && candidate.parameters !== null;
+}
+
+function parseJsonObjectSafe(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+      return { value: parsed };
+    } catch {
+      return { raw };
+    }
+  }
+  return {};
+}
+
+function stripTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+/**
+ * Zero-dependency OpenAI `/chat/completions` transport supporting tool definitions,
+ * assistant `tool_calls`, and `tool` result messages.
+ */
+export function createOpenAiAgentTransport(opts: ProviderAdapterOptions = {}): LlmTransport {
+  const baseUrl = stripTrailingSlash(opts.baseUrl ?? 'https://api.openai.com/v1');
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+
+  return async (req: LlmRequest): Promise<LlmResponse> => {
+    const apiKey = opts.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      throw new Error('OpenAI transport requires opts.apiKey or OPENAI_API_KEY environment variable.');
+    }
+    const model = normalizeModelId(req.model || opts.model || 'gpt-4.1-mini');
+    const started = performance.now();
+
+    const messages: Array<Record<string, unknown>> = [];
+    if (req.system && req.system.trim().length > 0) {
+      messages.push({ role: 'system', content: req.system });
+    }
+
+    for (const m of req.messages) {
+      if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+        messages.push({
+          role: 'assistant',
+          content: m.content || null,
+          tool_calls: m.toolCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: {
+              name: tc.name,
+              arguments: JSON.stringify(tc.arguments ?? {}),
+            },
+          })),
+        });
+      } else if (m.role === 'tool') {
+        messages.push({
+          role: 'tool',
+          content: m.content,
+          tool_call_id: m.toolCallId ?? m.name ?? 'call_0',
+        });
+      } else {
+        messages.push({
+          role: m.role,
+          content: m.content,
+          ...(m.name ? { name: m.name } : {}),
+        });
+      }
+    }
+
+    const tools =
+      req.tools && req.tools.length > 0
+        ? req.tools.map((t) =>
+            isToolDefinition(t)
+              ? {
+                  type: 'function',
+                  function: {
+                    name: t.name,
+                    description: t.description,
+                    parameters: t.parameters,
+                  },
+                }
+              : t,
+          )
+        : undefined;
+
+    const body: Record<string, unknown> = {
+      model,
+      messages,
+      ...(tools ? { tools } : {}),
+      ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+      ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
+      ...(req.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}),
+      ...(req.extraParams ?? {}),
+    };
+
+    const res = await fetchFn(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${apiKey}`,
+        ...(opts.headers ?? {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      throw new Error(`OpenAI /chat/completions HTTP ${res.status}: ${errBody.slice(0, 300)}`);
+    }
+
+    const data = (await res.json()) as {
+      model?: string;
+      choices?: Array<{
+        finish_reason?: string;
+        message?: {
+          content?: string | null;
+          tool_calls?: Array<{
+            id?: string;
+            function?: { name?: string; arguments?: unknown };
+          }>;
+        };
+      }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        prompt_tokens_details?: { cached_tokens?: number };
+      };
+    };
+
+    const choice = data.choices?.[0];
+    const rawToolCalls = choice?.message?.tool_calls ?? [];
+    const toolCalls: LlmToolCall[] = rawToolCalls
+      .filter((tc) => Boolean(tc.function?.name))
+      .map((tc, idx) => ({
+        id: tc.id ?? `call_${idx + 1}`,
+        name: tc.function?.name ?? 'unknown_tool',
+        arguments: parseJsonObjectSafe(tc.function?.arguments),
+      }));
+
+    const rawFinish = choice?.finish_reason;
+    const finishReason: FinishReason =
+      rawFinish === 'tool_calls' || rawFinish === 'function_call' || toolCalls.length > 0
+        ? 'tool_use'
+        : rawFinish === 'length'
+          ? 'length'
+          : rawFinish === 'content_filter'
+            ? 'content_filter'
+            : rawFinish === 'stop' || !rawFinish
+              ? 'stop'
+              : 'other';
+
+    return {
+      model: data.model ?? model,
+      outputText: typeof choice?.message?.content === 'string' ? choice.message.content : '',
+      finishReason,
+      requestedToolCallIds: toolCalls.map((tc) => tc.id),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      usage: {
+        inputTokens: data.usage?.prompt_tokens ?? 0,
+        outputTokens: data.usage?.completion_tokens ?? 0,
+        ...(data.usage?.prompt_tokens_details?.cached_tokens !== undefined
+          ? { cachedInputTokens: data.usage.prompt_tokens_details.cached_tokens }
+          : {}),
+      },
+      latencyMs: Math.max(1, Math.round(performance.now() - started)),
+      raw: data,
+    };
+  };
+}
+
+/**
+ * Zero-dependency Anthropic `/messages` transport supporting `system`, `tool_use`,
+ * and `tool_result` content blocks.
+ */
+export function createAnthropicAgentTransport(opts: ProviderAdapterOptions = {}): LlmTransport {
+  const baseUrl = stripTrailingSlash(opts.baseUrl ?? 'https://api.anthropic.com/v1');
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+
+  return async (req: LlmRequest): Promise<LlmResponse> => {
+    const apiKey = opts.apiKey ?? process.env.ANTHROPIC_API_KEY;
+    if (!apiKey) {
+      throw new Error('Anthropic transport requires opts.apiKey or ANTHROPIC_API_KEY environment variable.');
+    }
+    const model = normalizeModelId(req.model || opts.model || 'claude-sonnet-4-5');
+    const started = performance.now();
+
+    const systemParts: string[] = [];
+    if (req.system && req.system.trim().length > 0) systemParts.push(req.system.trim());
+
+    const messages: Array<{ role: 'user' | 'assistant'; content: string | Array<Record<string, unknown>> }> = [];
+
+    for (const m of req.messages) {
+      if (m.role === 'system') {
+        if (m.content.trim().length > 0) systemParts.push(m.content.trim());
+        continue;
+      }
+      if (m.role === 'assistant') {
+        if (m.toolCalls && m.toolCalls.length > 0) {
+          const blocks: Array<Record<string, unknown>> = [];
+          if (m.content.trim().length > 0) {
+            blocks.push({ type: 'text', text: m.content });
+          }
+          for (const tc of m.toolCalls) {
+            blocks.push({
+              type: 'tool_use',
+              id: tc.id,
+              name: tc.name,
+              input: tc.arguments ?? {},
+            });
+          }
+          messages.push({ role: 'assistant', content: blocks });
+        } else {
+          messages.push({ role: 'assistant', content: m.content });
+        }
+        continue;
+      }
+      if (m.role === 'tool') {
+        const resultBlock = {
+          type: 'tool_result',
+          tool_use_id: m.toolCallId ?? m.name ?? 'toolu_0',
+          content: m.content,
+        };
+        const prev = messages[messages.length - 1];
+        if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
+          prev.content.push(resultBlock);
+        } else {
+          messages.push({ role: 'user', content: [resultBlock] });
+        }
+        continue;
+      }
+      messages.push({ role: 'user', content: m.content });
+    }
+
+    const tools =
+      req.tools && req.tools.length > 0
+        ? req.tools.map((t) =>
+            isToolDefinition(t)
+              ? {
+                  name: t.name,
+                  description: t.description,
+                  input_schema: t.parameters,
+                }
+              : t,
+          )
+        : undefined;
+
+    const body: Record<string, unknown> = {
+      model,
+      max_tokens: req.maxTokens ?? 1024,
+      messages,
+      ...(systemParts.length > 0 ? { system: systemParts.join('\n\n') } : {}),
+      ...(tools ? { tools } : {}),
+      ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+      ...(req.extraParams ?? {}),
+    };
+
+    const res = await fetchFn(`${baseUrl}/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        ...(opts.headers ?? {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      throw new Error(`Anthropic /messages HTTP ${res.status}: ${errBody.slice(0, 300)}`);
+    }
+
+    const data = (await res.json()) as {
+      model?: string;
+      stop_reason?: string;
+      content?: Array<{
+        type?: string;
+        text?: string;
+        id?: string;
+        name?: string;
+        input?: unknown;
+      }>;
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
+      };
+    };
+
+    const textParts: string[] = [];
+    const toolCalls: LlmToolCall[] = [];
+    for (const block of data.content ?? []) {
+      if (block.type === 'text' && typeof block.text === 'string') {
+        textParts.push(block.text);
+      } else if (block.type === 'tool_use' && typeof block.name === 'string') {
+        toolCalls.push({
+          id: block.id ?? `toolu_${toolCalls.length + 1}`,
+          name: block.name,
+          arguments: parseJsonObjectSafe(block.input),
+        });
+      }
+    }
+
+    const stop = data.stop_reason;
+    const finishReason: FinishReason =
+      stop === 'tool_use' || toolCalls.length > 0
+        ? 'tool_use'
+        : stop === 'max_tokens'
+          ? 'length'
+          : stop === 'end_turn' || stop === 'stop_sequence' || !stop
+            ? 'stop'
+            : 'other';
+
+    const cached = data.usage?.cache_read_input_tokens;
+    const totalInput =
+      (data.usage?.input_tokens ?? 0) +
+      (data.usage?.cache_read_input_tokens ?? 0) +
+      (data.usage?.cache_creation_input_tokens ?? 0);
+
+    return {
+      model: data.model ?? model,
+      outputText: textParts.join(''),
+      finishReason,
+      requestedToolCallIds: toolCalls.map((tc) => tc.id),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      usage: {
+        inputTokens: totalInput,
+        outputTokens: data.usage?.output_tokens ?? 0,
+        ...(cached !== undefined ? { cachedInputTokens: cached } : {}),
+      },
+      latencyMs: Math.max(1, Math.round(performance.now() - started)),
+      raw: data,
+    };
+  };
+}
+
+/**
+ * Zero-dependency Google Gemini `:generateContent` transport supporting `systemInstruction`,
+ * `functionDeclarations`, `functionCall`, and `functionResponse` parts.
+ */
+export function createGeminiAgentTransport(opts: ProviderAdapterOptions = {}): LlmTransport {
+  const baseUrl = stripTrailingSlash(opts.baseUrl ?? 'https://generativelanguage.googleapis.com/v1beta');
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+
+  return async (req: LlmRequest): Promise<LlmResponse> => {
+    const apiKey = opts.apiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
+    if (!apiKey) {
+      throw new Error(
+        'Gemini transport requires opts.apiKey, GEMINI_API_KEY, or GOOGLE_API_KEY environment variable.',
+      );
+    }
+    const modelId = normalizeModelId(req.model || opts.model || 'gemini-4-carbon');
+    const started = performance.now();
+
+    const systemParts: string[] = [];
+    if (req.system && req.system.trim().length > 0) systemParts.push(req.system.trim());
+
+    const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
+    const callIdToToolName = new Map<string, string>();
+
+    for (const m of req.messages) {
+      if (m.role === 'system') {
+        if (m.content.trim().length > 0) systemParts.push(m.content.trim());
+        continue;
+      }
+      if (m.role === 'assistant') {
+        const parts: Array<Record<string, unknown>> = [];
+        if (m.content.length > 0) {
+          parts.push({ text: m.content });
+        }
+        for (const tc of m.toolCalls ?? []) {
+          callIdToToolName.set(tc.id, tc.name);
+          parts.push({
+            functionCall: {
+              name: tc.name,
+              args: tc.arguments ?? {},
+            },
+          });
+        }
+        contents.push({
+          role: 'model',
+          parts: parts.length > 0 ? parts : [{ text: '' }],
+        });
+        continue;
+      }
+      if (m.role === 'tool') {
+        const resolvedName =
+          m.name ?? (m.toolCallId ? callIdToToolName.get(m.toolCallId) : undefined) ?? 'tool_result';
+        let parsedResp: Record<string, unknown>;
+        try {
+          const parsed: unknown = JSON.parse(m.content);
+          parsedResp =
+            parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)
+              : { result: parsed };
+        } catch {
+          parsedResp = { result: m.content };
+        }
+        const fnPart = {
+          functionResponse: {
+            name: resolvedName,
+            response: parsedResp,
+          },
+        };
+        const prev = contents[contents.length - 1];
+        if (prev && prev.role === 'user' && prev.parts.some((p) => 'functionResponse' in p)) {
+          prev.parts.push(fnPart);
+        } else {
+          contents.push({ role: 'user', parts: [fnPart] });
+        }
+        continue;
+      }
+      contents.push({ role: 'user', parts: [{ text: m.content }] });
+    }
+
+    const functionDeclarations =
+      req.tools && req.tools.length > 0
+        ? req.tools.map((t) =>
+            isToolDefinition(t)
+              ? {
+                  name: t.name,
+                  description: t.description,
+                  parameters: t.parameters,
+                }
+              : t,
+          )
+        : undefined;
+
+    const generationConfig: Record<string, unknown> = {
+      ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+      ...(req.maxTokens !== undefined ? { maxOutputTokens: req.maxTokens } : {}),
+      ...(req.responseFormat === 'json' ? { responseMimeType: 'application/json' } : {}),
+    };
+
+    const body: Record<string, unknown> = {
+      contents,
+      ...(systemParts.length > 0 ? { systemInstruction: { parts: [{ text: systemParts.join('\n\n') }] } } : {}),
+      ...(functionDeclarations ? { tools: [{ functionDeclarations }] } : {}),
+      ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+      ...(req.extraParams ?? {}),
+    };
+
+    const res = await fetchFn(`${baseUrl}/models/${encodeURIComponent(modelId)}:generateContent`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': apiKey,
+        ...(opts.headers ?? {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      throw new Error(`Gemini :generateContent HTTP ${res.status} (${modelId}): ${errBody.slice(0, 300)}`);
+    }
+
+    const data = (await res.json()) as {
+      modelVersion?: string;
+      candidates?: Array<{
+        finishReason?: string;
+        content?: {
+          parts?: Array<{
+            text?: string;
+            functionCall?: {
+              id?: string;
+              name?: string;
+              args?: unknown;
+            };
+          }>;
+        };
+      }>;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        cachedContentTokenCount?: number;
+      };
+    };
+
+    const candidate = data.candidates?.[0];
+    const textParts: string[] = [];
+    const toolCalls: LlmToolCall[] = [];
+
+    for (const part of candidate?.content?.parts ?? []) {
+      if (typeof part.text === 'string') {
+        textParts.push(part.text);
+      }
+      if (part.functionCall && typeof part.functionCall.name === 'string') {
+        toolCalls.push({
+          id: part.functionCall.id ?? `call_${toolCalls.length + 1}`,
+          name: part.functionCall.name,
+          arguments: parseJsonObjectSafe(part.functionCall.args),
+        });
+      }
+    }
+
+    const rawFinish = candidate?.finishReason;
+    const finishReason: FinishReason =
+      toolCalls.length > 0
+        ? 'tool_use'
+        : rawFinish === 'MAX_TOKENS'
+          ? 'length'
+          : rawFinish === 'SAFETY' ||
+              rawFinish === 'RECITATION' ||
+              rawFinish === 'BLOCKLIST' ||
+              rawFinish === 'PROHIBITED_CONTENT'
+            ? 'content_filter'
+            : rawFinish === 'MALFORMED_FUNCTION_CALL'
+              ? 'error'
+              : rawFinish === 'STOP' || !rawFinish
+                ? 'stop'
+                : 'other';
+
+    return {
+      model: data.modelVersion ?? modelId,
+      outputText: textParts.join(''),
+      finishReason,
+      requestedToolCallIds: toolCalls.map((tc) => tc.id),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      usage: {
+        inputTokens: data.usageMetadata?.promptTokenCount ?? 0,
+        outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,
+        ...(data.usageMetadata?.cachedContentTokenCount !== undefined
+          ? { cachedInputTokens: data.usageMetadata.cachedContentTokenCount }
+          : {}),
+      },
+      latencyMs: Math.max(1, Math.round(performance.now() - started)),
+      raw: data,
+    };
+  };
+}
+
+export function createProviderLlmTransport(
+  opts: ProviderAdapterOptions & { provider: 'openai' | 'anthropic' | 'gemini' },
+): LlmTransport {
+  switch (opts.provider) {
+    case 'openai':
+      return createOpenAiAgentTransport(opts);
+    case 'anthropic':
+      return createAnthropicAgentTransport(opts);
+    case 'gemini':
+      return createGeminiAgentTransport(opts);
+    default: {
+      const unreachable: never = opts.provider;
+      throw new Error(`Unsupported LLM provider '${String(unreachable)}'`);
+    }
   }
 }

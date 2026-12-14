@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { canonicalize } from './guardrails.js';
 import { estimateLlmCostUsd, type LlmUsage, type ModelPricing } from './llm-replay.js';
 import { redactValue } from './pipeline.js';
-import { cohensKappa } from './stats.js';
+import { cohensKappa, mulberry32 } from './stats.js';
 
 export const JUDGE_PROMPT_VERSION = 'rubric-v1';
 
@@ -549,4 +549,1332 @@ export async function calibrateJudge(
       liveCount,
     },
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Dual-QA Calibration, Hash-Gated Recalibration & HTML Labelling UI   */
+/* ------------------------------------------------------------------ */
+
+export interface QaLabellingQueueItem {
+  id: string;
+  caseId: string;
+  category: string;
+  rubricId: string;
+  criteria: string;
+  inputContext: string;
+  outputText: string;
+  recordingHash: string;
+  recordingSource: 'live' | 'simulated';
+  sampledAt: string;
+}
+
+export interface QaLabellingQueueFile {
+  schemaVersion: 1;
+  generatedAt: string;
+  agentModel: string;
+  targetSampleSize: number;
+  items: QaLabellingQueueItem[];
+}
+
+export interface QaAnnotatorLabelEntry {
+  itemId: string;
+  label: 'pass' | 'fail' | 'unsure';
+  note?: string;
+  labelledAt: string;
+}
+
+export interface QaAnnotatorLabelFile {
+  schemaVersion: 1;
+  annotatorId: string;
+  submittedAt: string;
+  queueHash: string;
+  labels: QaAnnotatorLabelEntry[];
+}
+
+export interface QaSamplingCandidate {
+  id?: string;
+  caseId: string;
+  category?: string;
+  rubricId: string;
+  criteria: string;
+  inputContext: string;
+  outputText: string;
+  recordingHash?: string;
+  recordingSource: 'live' | 'simulated';
+  sampledAt?: string;
+}
+
+export interface SampleOutputsOptions {
+  targetCount?: number;
+  seed?: number;
+  agentModel?: string;
+  now?: () => number;
+}
+
+/**
+ * Computes a deterministic SHA-256 content hash over a QA labelling queue's items.
+ */
+export function computeQaQueueHash(
+  queue: Pick<QaLabellingQueueFile, 'items'> | QaLabellingQueueItem[],
+): string {
+  const items = Array.isArray(queue) ? queue : queue.items;
+  const normalized = items.map((item) => ({
+    id: item.id,
+    caseId: item.caseId,
+    category: item.category,
+    rubricId: item.rubricId,
+    criteria: item.criteria.trim(),
+    inputContext: item.inputContext.trim(),
+    outputText: item.outputText.trim(),
+    recordingHash: item.recordingHash,
+    recordingSource: item.recordingSource,
+  }));
+  return createHash('sha256').update(canonicalize(normalized)).digest('hex');
+}
+
+/**
+ * Performs deterministic, category-stratified sampling of recorded agent outputs
+ * (up to `targetCount = 50`) for blind human Dual-QA annotation.
+ */
+export function sampleOutputsForQaLabelling(
+  candidates: QaSamplingCandidate[],
+  opts: SampleOutputsOptions = {},
+): QaLabellingQueueFile {
+  const targetCount = opts.targetCount ?? 50;
+  if (targetCount < 1 || !Number.isInteger(targetCount)) {
+    throw new RangeError(`targetCount must be a positive integer, got ${targetCount}`);
+  }
+  const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  const rng = mulberry32(opts.seed ?? 42);
+
+  // Deduplicate identical (caseId, rubricId, outputText/recordingHash) candidates first.
+  const seen = new Set<string>();
+  const buckets = new Map<string, QaLabellingQueueItem[]>();
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const c = candidates[idx]!;
+    const recHash =
+      c.recordingHash ??
+      createHash('sha256')
+        .update(canonicalize({ caseId: c.caseId, rubricId: c.rubricId, outputText: c.outputText }))
+        .digest('hex')
+        .slice(0, 16);
+    const dedupKey = `${c.caseId}::${c.rubricId}::${recHash}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+
+    const category = (c.category ?? 'general').trim() || 'general';
+    const item: QaLabellingQueueItem = {
+      id: c.id ?? `qa-item-${String(idx + 1).padStart(3, '0')}-${c.caseId}`,
+      caseId: c.caseId,
+      category,
+      rubricId: c.rubricId,
+      criteria: redactValue(c.criteria),
+      inputContext: redactValue(c.inputContext),
+      outputText: redactValue(c.outputText),
+      recordingHash: recHash,
+      recordingSource: c.recordingSource,
+      sampledAt: c.sampledAt ?? nowIso,
+    };
+
+    const list = buckets.get(category);
+    if (list) list.push(item);
+    else buckets.set(category, [item]);
+  }
+
+  const sortedCategories = [...buckets.keys()].sort();
+  for (const cat of sortedCategories) {
+    const arr = buckets.get(cat)!;
+    // Deterministic Fisher-Yates shuffle within each category bucket.
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = arr[i]!;
+      arr[i] = arr[j]!;
+      arr[j] = tmp;
+    }
+  }
+
+  const selected: QaLabellingQueueItem[] = [];
+  let cursor = 0;
+  while (selected.length < targetCount) {
+    let addedInPass = false;
+    for (const cat of sortedCategories) {
+      if (selected.length >= targetCount) break;
+      const arr = buckets.get(cat)!;
+      if (cursor < arr.length) {
+        selected.push(arr[cursor]!);
+        addedInPass = true;
+      }
+    }
+    if (!addedInPass) break;
+    cursor += 1;
+  }
+
+  return {
+    schemaVersion: 1,
+    generatedAt: nowIso,
+    agentModel: opts.agentModel ?? 'unknown',
+    targetSampleSize: targetCount,
+    items: selected,
+  };
+}
+
+/**
+ * Computes a deterministic SHA-256 hash over paired QA label files and optional adjudications
+ * (excluding volatile timestamps so unchanged human labels keep a stable hash).
+ */
+export function computeQaLabelsHash(
+  qa1: QaAnnotatorLabelFile,
+  qa2: QaAnnotatorLabelFile,
+  adjudicatedLabels: Record<string, boolean> = {},
+): string {
+  const normalizeFile = (f: QaAnnotatorLabelFile) => ({
+    annotatorId: f.annotatorId.trim(),
+    queueHash: f.queueHash.trim(),
+    labels: [...f.labels]
+      .map((l) => ({ itemId: l.itemId, label: l.label }))
+      .sort((a, b) => a.itemId.localeCompare(b.itemId)),
+  });
+  return createHash('sha256')
+    .update(
+      canonicalize({
+        qa1: normalizeFile(qa1),
+        qa2: normalizeFile(qa2),
+        adjudicatedLabels,
+      }),
+    )
+    .digest('hex');
+}
+
+export interface JudgeCalibrationSpecParams {
+  judgeModel: string;
+  promptVersion?: string;
+  customPrompt?: string;
+  labelsHash: string;
+}
+
+/**
+ * Computes the hash-gate fingerprint for judge calibration. Re-calibration (~50 judge calls)
+ * is needed ONLY when `judgeModel`, `promptVersion`, `customPrompt`, or `labelsHash` changes.
+ */
+export function computeJudgeCalibrationSpecHash(params: JudgeCalibrationSpecParams): string {
+  return createHash('sha256')
+    .update(
+      canonicalize({
+        judgeModel: params.judgeModel.trim(),
+        promptVersion: (params.promptVersion ?? JUDGE_PROMPT_VERSION).trim(),
+        customPrompt: (params.customPrompt ?? '').trim(),
+        labelsHash: params.labelsHash.trim(),
+      }),
+    )
+    .digest('hex');
+}
+
+export interface DualQaDisagreement {
+  id: string;
+  caseId: string;
+  rubricId: string;
+  qa1Label: boolean;
+  qa2Label: boolean;
+  consensusLabel: boolean;
+  adjudicated: boolean;
+  judgeLabel: boolean;
+  judgeScore?: number;
+  judgeRationale?: string;
+  qa1Note?: string;
+  qa2Note?: string;
+}
+
+export interface DualQaCalibrationReport {
+  specHash: string;
+  recalibrated: boolean;
+  qa1AnnotatorId: string;
+  qa2AnnotatorId: string;
+  totalQueueItems: number;
+  pairedCount: number;
+  unsureOrSkippedCount: number;
+  consensusCount: number;
+  humanAgreementRate: number;
+  humanInterAnnotatorKappa: number;
+  humanKappaCi95: { low: number; high: number };
+  humanDisagreementIds: string[];
+  /** Theoretical upper bound set by human inter-annotator kappa (`humanInterAnnotatorKappa`). */
+  judgeKappaCeiling: number;
+  judgeVsQa1Kappa: number;
+  judgeVsQa2Kappa: number;
+  meanPairwiseJudgeKappa: number;
+  judgeConsensusKappa: number;
+  judgeConsensusKappaCi95: { low: number; high: number };
+  /** Ratio `judgeConsensusKappa / humanInterAnnotatorKappa`, or `null` if `humanInterAnnotatorKappa <= 0`. */
+  ceilingAttainmentRatio: number | null;
+  minHumanKappa: number;
+  effectiveTargetKappa: number;
+  passed: boolean;
+  simulatedItemCount: number;
+  liveItemCount: number;
+  confusionMatrix: {
+    tp: number;
+    tn: number;
+    fp: number;
+    fn: number;
+  };
+  disagreements: DualQaDisagreement[];
+  costSummary: {
+    liveCostUsd: number;
+    savedCostUsd: number;
+    cachedCount: number;
+    liveCount: number;
+  };
+}
+
+export interface JudgeCalibrationManifest {
+  schemaVersion: 1;
+  specHash: string;
+  calibratedAt: string;
+  judgeModel: string;
+  promptVersion: string;
+  report: DualQaCalibrationReport;
+}
+
+export function needsJudgeRecalibration(
+  manifest: Pick<JudgeCalibrationManifest, 'specHash'> | null | undefined,
+  currentSpecHash: string,
+): boolean {
+  if (!manifest || !manifest.specHash) return true;
+  return manifest.specHash !== currentSpecHash;
+}
+
+export function buildJudgeCalibrationManifest(
+  report: DualQaCalibrationReport,
+  meta: { judgeModel: string; promptVersion?: string; calibratedAt?: string },
+): JudgeCalibrationManifest {
+  return {
+    schemaVersion: 1,
+    specHash: report.specHash,
+    calibratedAt: meta.calibratedAt ?? new Date().toISOString(),
+    judgeModel: meta.judgeModel,
+    promptVersion: meta.promptVersion ?? JUDGE_PROMPT_VERSION,
+    report,
+  };
+}
+
+/**
+ * Percentile bootstrap 95% confidence interval for Cohen's kappa using deterministic `mulberry32`.
+ */
+export function bootstrapKappaCi(
+  a: boolean[],
+  b: boolean[],
+  opts: { resamples?: number; seed?: number } = {},
+): { low: number; high: number } {
+  if (a.length !== b.length || a.length === 0) {
+    throw new RangeError('bootstrapKappaCi requires two equal non-zero length boolean arrays.');
+  }
+  const point = cohensKappa(a, b);
+  if (a.length < 2) {
+    return { low: point, high: point };
+  }
+  const resamples = opts.resamples ?? 1000;
+  if (resamples < 10) {
+    throw new RangeError(`resamples must be >= 10, got ${resamples}`);
+  }
+  const rng = mulberry32(opts.seed ?? 2026);
+  const n = a.length;
+  const draws: number[] = [];
+
+  for (let r = 0; r < resamples; r++) {
+    const subA: boolean[] = [];
+    const subB: boolean[] = [];
+    for (let i = 0; i < n; i++) {
+      const idx = Math.floor(rng() * n);
+      subA.push(a[idx]!);
+      subB.push(b[idx]!);
+    }
+    draws.push(cohensKappa(subA, subB));
+  }
+
+  draws.sort((x, y) => x - y);
+  const loIdx = Math.max(0, Math.floor(0.025 * (draws.length - 1)));
+  const hiIdx = Math.min(draws.length - 1, Math.ceil(0.975 * (draws.length - 1)));
+  return {
+    low: Number(Math.max(-1, draws[loIdx]!).toFixed(4)),
+    high: Number(Math.min(1, draws[hiIdx]!).toFixed(4)),
+  };
+}
+
+export interface DualQaCalibrateOptions {
+  minHumanKappa?: number;
+  targetJudgeKappa?: number;
+  model?: string;
+  promptVersion?: string;
+  customPrompt?: string;
+  threshold?: number;
+  /** Optional third-party adjudication (`itemId -> pass/fail`) resolving items where QA 1 and QA 2 disagreed. */
+  adjudicatedLabels?: Record<string, boolean>;
+  /** Optional cached calibration manifest; skips re-running judge calls if `specHash` matches! */
+  previousManifest?: JudgeCalibrationManifest | null;
+  bootstrapResamples?: number;
+  seed?: number;
+}
+
+export type DualQaJudgeEvaluator =
+  | CachedRubricJudge
+  | ((
+      item: QaLabellingQueueItem,
+    ) =>
+      | Promise<{
+          passed: boolean;
+          score?: number;
+          rationale?: string;
+          cached?: boolean;
+          costUsd?: number;
+          savedCostUsd?: number;
+        }>
+      | {
+          passed: boolean;
+          score?: number;
+          rationale?: string;
+          cached?: boolean;
+          costUsd?: number;
+          savedCostUsd?: number;
+        });
+
+/**
+ * Calibrates an LLM judge against two independent blind human QA annotators:
+ * 1. Measures human-human agreement (`humanInterAnnotatorKappa`) to establish the true ceiling.
+ * 2. Evaluates the judge against consensus (+ optionally adjudicated) labels and both individual QAs.
+ * 3. Uses `specHash` gating so unchanged judge model/prompt/labels skip re-running ~50 judge calls.
+ */
+export async function calibrateJudgeWithDualQa(
+  queue: QaLabellingQueueFile,
+  qa1: QaAnnotatorLabelFile,
+  qa2: QaAnnotatorLabelFile,
+  judge: DualQaJudgeEvaluator,
+  opts: DualQaCalibrateOptions = {},
+): Promise<DualQaCalibrationReport> {
+  const id1 = qa1.annotatorId.trim();
+  const id2 = qa2.annotatorId.trim();
+  if (!id1 || !id2) {
+    throw new Error('Both QA label files must specify a non-empty annotatorId.');
+  }
+  if (id1.toLowerCase() === id2.toLowerCase()) {
+    throw new Error(
+      `Dual-QA calibration requires two independent annotators, but both files have annotatorId '${id1}'.`,
+    );
+  }
+
+  const judgeModel =
+    opts.model ?? (judge instanceof CachedRubricJudge ? judge.defaultModel : 'custom-judge');
+  const promptVersion =
+    opts.promptVersion ??
+    (judge instanceof CachedRubricJudge ? judge.promptVersion : JUDGE_PROMPT_VERSION);
+  const labelsHash = computeQaLabelsHash(qa1, qa2, opts.adjudicatedLabels);
+  const specHash = computeJudgeCalibrationSpecHash({
+    judgeModel,
+    promptVersion,
+    customPrompt: opts.customPrompt,
+    labelsHash,
+  });
+
+  if (opts.previousManifest && !needsJudgeRecalibration(opts.previousManifest, specHash)) {
+    const prev = opts.previousManifest.report;
+    return {
+      ...prev,
+      specHash,
+      recalibrated: false,
+      costSummary: {
+        liveCostUsd: 0,
+        savedCostUsd: Number(
+          (prev.costSummary.liveCostUsd + prev.costSummary.savedCostUsd).toFixed(8),
+        ),
+        cachedCount: prev.pairedCount,
+        liveCount: 0,
+      },
+    };
+  }
+
+  const qa1ById = new Map(qa1.labels.map((l) => [l.itemId, l]));
+  const qa2ById = new Map(qa2.labels.map((l) => [l.itemId, l]));
+
+  interface PairedItem {
+    item: QaLabellingQueueItem;
+    qa1Bool: boolean;
+    qa2Bool: boolean;
+    qa1Note?: string;
+    qa2Note?: string;
+  }
+
+  const paired: PairedItem[] = [];
+  let unsureOrSkippedCount = 0;
+
+  for (const item of queue.items) {
+    const l1 = qa1ById.get(item.id);
+    const l2 = qa2ById.get(item.id);
+    if (!l1 || !l2 || l1.label === 'unsure' || l2.label === 'unsure') {
+      unsureOrSkippedCount += 1;
+      continue;
+    }
+    paired.push({
+      item,
+      qa1Bool: l1.label === 'pass',
+      qa2Bool: l2.label === 'pass',
+      qa1Note: l1.note,
+      qa2Note: l2.note,
+    });
+  }
+
+  if (paired.length === 0) {
+    throw new RangeError(
+      'calibrateJudgeWithDualQa requires at least 1 overlapping pass/fail item labelled by both QA 1 and QA 2.',
+    );
+  }
+
+  // Step 1: Human-Human Inter-Annotator Agreement -> sets Judge Kappa Ceiling
+  const qa1Bools = paired.map((p) => p.qa1Bool);
+  const qa2Bools = paired.map((p) => p.qa2Bool);
+  const humanAgreeCount = paired.filter((p) => p.qa1Bool === p.qa2Bool).length;
+  const humanAgreementRate = humanAgreeCount / paired.length;
+  const humanInterAnnotatorKappa = cohensKappa(qa1Bools, qa2Bools);
+  const humanKappaCi95 = bootstrapKappaCi(qa1Bools, qa2Bools, {
+    resamples: opts.bootstrapResamples,
+    seed: opts.seed ?? 2026,
+  });
+  const humanDisagreementIds = paired
+    .filter((p) => p.qa1Bool !== p.qa2Bool)
+    .map((p) => p.item.id);
+  const judgeKappaCeiling = humanInterAnnotatorKappa;
+
+  // Step 2: Evaluate Judge once per paired item
+  const judgeAllBools: boolean[] = [];
+  const consensusHumanBools: boolean[] = [];
+  const consensusJudgeBools: boolean[] = [];
+  const disagreements: DualQaDisagreement[] = [];
+
+  let tp = 0;
+  let tn = 0;
+  let fp = 0;
+  let fn = 0;
+  let liveCostUsd = 0;
+  let savedCostUsd = 0;
+  let cachedCount = 0;
+  let liveCount = 0;
+
+  for (const p of paired) {
+    const verdict =
+      judge instanceof CachedRubricJudge
+        ? await judge.evaluate({
+            rubricId: p.item.rubricId,
+            criteria: p.item.criteria,
+            inputContext: p.item.inputContext,
+            outputText: p.item.outputText,
+            model: opts.model,
+            threshold: opts.threshold,
+          })
+        : await judge(p.item);
+
+    judgeAllBools.push(verdict.passed);
+    if (verdict.cached) cachedCount += 1;
+    else liveCount += 1;
+    liveCostUsd += verdict.costUsd ?? 0;
+    savedCostUsd += verdict.savedCostUsd ?? 0;
+
+    const hasAdjudication =
+      opts.adjudicatedLabels !== undefined &&
+      Object.prototype.hasOwnProperty.call(opts.adjudicatedLabels, p.item.id);
+    const isNaturalConsensus = p.qa1Bool === p.qa2Bool;
+
+    if (!isNaturalConsensus && !hasAdjudication) {
+      continue;
+    }
+
+    const consensusLabel = hasAdjudication
+      ? Boolean(opts.adjudicatedLabels![p.item.id])
+      : p.qa1Bool;
+    const adjudicated = !isNaturalConsensus && hasAdjudication;
+
+    consensusHumanBools.push(consensusLabel);
+    consensusJudgeBools.push(verdict.passed);
+
+    if (consensusLabel && verdict.passed) tp += 1;
+    else if (!consensusLabel && !verdict.passed) tn += 1;
+    else if (!consensusLabel && verdict.passed) fp += 1;
+    else fn += 1;
+
+    if (verdict.passed !== consensusLabel) {
+      disagreements.push({
+        id: p.item.id,
+        caseId: p.item.caseId,
+        rubricId: p.item.rubricId,
+        qa1Label: p.qa1Bool,
+        qa2Label: p.qa2Bool,
+        consensusLabel,
+        adjudicated,
+        judgeLabel: verdict.passed,
+        judgeScore: verdict.score,
+        judgeRationale: verdict.rationale,
+        qa1Note: p.qa1Note,
+        qa2Note: p.qa2Note,
+      });
+    }
+  }
+
+  if (consensusHumanBools.length === 0) {
+    throw new RangeError(
+      'calibrateJudgeWithDualQa found 0 consensus or adjudicated items between QA 1 and QA 2.',
+    );
+  }
+
+  const judgeVsQa1Kappa = cohensKappa(qa1Bools, judgeAllBools);
+  const judgeVsQa2Kappa = cohensKappa(qa2Bools, judgeAllBools);
+  const meanPairwiseJudgeKappa = (judgeVsQa1Kappa + judgeVsQa2Kappa) / 2;
+  const judgeConsensusKappa = cohensKappa(consensusHumanBools, consensusJudgeBools);
+  const judgeConsensusKappaCi95 = bootstrapKappaCi(consensusHumanBools, consensusJudgeBools, {
+    resamples: opts.bootstrapResamples,
+    seed: (opts.seed ?? 2026) + 1,
+  });
+
+  const ceilingAttainmentRatio =
+    humanInterAnnotatorKappa > 0
+      ? Number((judgeConsensusKappa / humanInterAnnotatorKappa).toFixed(4))
+      : null;
+
+  const minHumanKappa = opts.minHumanKappa ?? 0.6;
+  const requestedTarget = opts.targetJudgeKappa ?? 0.6;
+  const effectiveTargetKappa =
+    judgeKappaCeiling > 0 ? Math.min(requestedTarget, judgeKappaCeiling) : requestedTarget;
+
+  const passed =
+    humanInterAnnotatorKappa >= minHumanKappa && judgeConsensusKappa >= effectiveTargetKappa;
+
+  const simulatedItemCount = queue.items.filter((i) => i.recordingSource === 'simulated').length;
+  const liveItemCount = queue.items.filter((i) => i.recordingSource === 'live').length;
+
+  return {
+    specHash,
+    recalibrated: true,
+    qa1AnnotatorId: id1,
+    qa2AnnotatorId: id2,
+    totalQueueItems: queue.items.length,
+    pairedCount: paired.length,
+    unsureOrSkippedCount,
+    consensusCount: consensusHumanBools.length,
+    humanAgreementRate: Number(humanAgreementRate.toFixed(4)),
+    humanInterAnnotatorKappa: Number(humanInterAnnotatorKappa.toFixed(4)),
+    humanKappaCi95,
+    humanDisagreementIds,
+    judgeKappaCeiling: Number(judgeKappaCeiling.toFixed(4)),
+    judgeVsQa1Kappa: Number(judgeVsQa1Kappa.toFixed(4)),
+    judgeVsQa2Kappa: Number(judgeVsQa2Kappa.toFixed(4)),
+    meanPairwiseJudgeKappa: Number(meanPairwiseJudgeKappa.toFixed(4)),
+    judgeConsensusKappa: Number(judgeConsensusKappa.toFixed(4)),
+    judgeConsensusKappaCi95,
+    ceilingAttainmentRatio,
+    minHumanKappa,
+    effectiveTargetKappa: Number(effectiveTargetKappa.toFixed(4)),
+    passed,
+    simulatedItemCount,
+    liveItemCount,
+    confusionMatrix: { tp, tn, fp, fn },
+    disagreements,
+    costSummary: {
+      liveCostUsd: Number(liveCostUsd.toFixed(8)),
+      savedCostUsd: Number(savedCostUsd.toFixed(8)),
+      cachedCount,
+      liveCount,
+    },
+  };
+}
+
+export interface QaLabellingHtmlOptions {
+  title?: string;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeJsonForInlineScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+/**
+ * Renders a self-contained, blind Dual-QA HTML labelling workstation.
+ * Deliberately excludes all LLM judge verdicts/scores so human annotators never anchor on AI outputs.
+ */
+export function renderQaLabellingHtml(
+  queue: QaLabellingQueueFile,
+  opts: QaLabellingHtmlOptions = {},
+): string {
+  const title = opts.title ?? 'Blind Dual-QA Rubric Labelling Workstation';
+  const queueHash = computeQaQueueHash(queue);
+  const simulatedCount = queue.items.filter((i) => i.recordingSource === 'simulated').length;
+  const liveCount = queue.items.length - simulatedCount;
+
+  // Blind payload: strictly omits any judge score, rationale, or expected verdict.
+  const blindPayload = {
+    schemaVersion: queue.schemaVersion,
+    queueHash,
+    generatedAt: queue.generatedAt,
+    agentModel: queue.agentModel,
+    items: queue.items.map((i) => ({
+      id: i.id,
+      caseId: i.caseId,
+      category: i.category,
+      rubricId: i.rubricId,
+      criteria: i.criteria,
+      inputContext: i.inputContext,
+      outputText: i.outputText,
+      recordingHash: i.recordingHash,
+      recordingSource: i.recordingSource,
+      sampledAt: i.sampledAt,
+    })),
+  };
+
+  const warningBannerHtml =
+    simulatedCount > 0
+      ? `<div class="banner warn" role="alert">
+          <span class="verdict-pill warn-pill">SIMULATED RECORDINGS</span>
+          <div class="banner-text">
+            <strong>${simulatedCount} of ${queue.items.length}</strong> sampled outputs originate from
+            <code>simulated</code> recordings (${liveCount} from <code>live</code> provider traffic).
+            Labels on simulated items validate pipeline wiring; re-sample from live model recordings before production calibration sign-off.
+          </div>
+        </div>`
+      : '';
+
+  const initialCardsHtml = queue.items
+    .map(
+      (item, index) => `
+      <article class="card item-card" id="item-card-${index}" data-index="${index}" data-item-id="${escapeHtml(item.id)}">
+        <div class="item-head">
+          <div>
+            <span class="mono muted-sm">#${index + 1}</span>
+            <strong class="case-id">${escapeHtml(item.caseId)}</strong>
+            <span class="badge badge-cat">${escapeHtml(item.category)}</span>
+            <span class="badge badge-rubric">${escapeHtml(item.rubricId)}</span>
+            <span class="badge ${item.recordingSource === 'live' ? 'badge-live' : 'badge-sim'}">${escapeHtml(item.recordingSource)}</span>
+          </div>
+          <div class="mono muted-sm">id: ${escapeHtml(item.id)} · sha: ${escapeHtml(item.recordingHash.slice(0, 10))}</div>
+        </div>
+        <div class="field-block">
+          <div class="field-label">Rubric Criteria</div>
+          <div class="criteria-box">${escapeHtml(item.criteria)}</div>
+        </div>
+        <div class="grid-two">
+          <div class="field-block">
+            <div class="field-label">Task / Conversation Context</div>
+            <pre class="code-box">${escapeHtml(item.inputContext || '(no additional context)')}</pre>
+          </div>
+          <div class="field-block">
+            <div class="field-label">Candidate Agent Output</div>
+            <pre class="code-box output-box">${escapeHtml(item.outputText)}</pre>
+          </div>
+        </div>
+        <div class="controls-row">
+          <div class="btn-group" role="group" aria-label="Label choices for ${escapeHtml(item.id)}">
+            <button type="button" class="choice-btn pass-btn" data-action="label" data-index="${index}" data-choice="pass">Pass (P)</button>
+            <button type="button" class="choice-btn fail-btn" data-action="label" data-index="${index}" data-choice="fail">Fail (F)</button>
+            <button type="button" class="choice-btn unsure-btn" data-action="label" data-index="${index}" data-choice="unsure">Unsure (U)</button>
+          </div>
+          <input
+            type="text"
+            class="note-input"
+            data-note-index="${index}"
+            placeholder="Optional rationale / ambiguity note..."
+            aria-label="Annotator rationale note for ${escapeHtml(item.id)}"
+          />
+        </div>
+      </article>`,
+    )
+    .join('\n');
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${escapeHtml(title)}</title>
+<style>
+:root {
+  --bg: #f7f9fc;
+  --surface: #ffffff;
+  --surface2: #f0f3f8;
+  --border: #dde2ea;
+  --text: #0d1424;
+  --muted: #5a6578;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.13);
+  --warn: #c2740a;
+  --warn-soft: rgba(194, 116, 10, 0.14);
+  --bad: #d92d3a;
+  --bad-soft: rgba(217, 45, 58, 0.12);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #080b10;
+    --surface: #0f141b;
+    --surface2: #151b24;
+    --border: #222b38;
+    --text: #e8eef6;
+    --muted: #8794a7;
+    --accent: #4da3ff;
+    --accent-soft: rgba(77, 163, 255, 0.15);
+    --ok: #34d399;
+    --ok-soft: rgba(52, 211, 153, 0.15);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.16);
+    --bad: #ff6b6b;
+    --bad-soft: rgba(255, 107, 107, 0.16);
+  }
+}
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+.wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 64px; }
+header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+h1 { font-size: clamp(21px, 3vw, 29px); margin: 4px 0; letter-spacing: -0.02em; }
+.meta, .mono { font-family: var(--mono); }
+.meta { font-size: 12px; color: var(--muted); }
+.muted-sm { color: var(--muted); font-size: 12px; }
+.banner {
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+  border: 1px solid var(--warn);
+  background: var(--warn-soft);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.verdict-pill {
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 11.5px;
+  letter-spacing: 0.07em;
+  padding: 4px 10px;
+  border-radius: 6px;
+  color: #fff;
+}
+.warn-pill { background: #c2740a; }
+.banner-text { flex: 1; min-width: 240px; font-size: 13.5px; }
+.toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.05);
+}
+.toolbar-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.annotator-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.annotator-box input {
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  width: 150px;
+}
+.action-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.btn {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  padding: 7px 13px;
+  border-radius: 8px;
+}
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+.btn-primary:hover { opacity: 0.92; color: #ffffff; }
+.progress-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+}
+.progress-wrap { flex: 1; min-width: 220px; }
+.progress-track {
+  height: 9px;
+  border-radius: 999px;
+  background: var(--surface2);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  margin-top: 4px;
+}
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--ok);
+  transition: width 0.15s ease;
+}
+.filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.filter-btn {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--muted);
+  cursor: pointer;
+}
+.filter-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+  margin-bottom: 14px;
+}
+.item-card.focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.item-card.hidden { display: none; }
+.item-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.case-id { font-family: var(--mono); font-size: 13.5px; margin: 0 6px; }
+.badge {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  margin-right: 4px;
+}
+.badge-cat { background: var(--accent-soft); color: var(--accent); }
+.badge-rubric { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+.badge-live { background: var(--ok-soft); color: var(--ok); }
+.badge-sim { background: var(--warn-soft); color: var(--warn); }
+.field-block { margin-bottom: 12px; }
+.field-label {
+  font-family: var(--mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.criteria-box {
+  background: var(--surface2);
+  border-left: 3px solid var(--accent);
+  padding: 9px 12px;
+  border-radius: 6px;
+  font-size: 13.5px;
+}
+.grid-two {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 12px;
+}
+.code-box {
+  margin: 0;
+  padding: 11px 12px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+.btn-group { display: flex; gap: 6px; }
+.choice-btn {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  cursor: pointer;
+}
+.choice-btn.selected-pass { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+.choice-btn.selected-fail { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
+.choice-btn.selected-unsure { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
+.note-input {
+  flex: 1;
+  min-width: 220px;
+  font-size: 13px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+}
+.kbd-hint {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-bottom: 14px;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="eyebrow">Blind Human Calibration · Zero AI Anchor</div>
+      <h1>${escapeHtml(title)}</h1>
+      <div class="meta">
+        Queue SHA-256: <code>${escapeHtml(queueHash.slice(0, 16))}</code> ·
+        Agent Model: <code>${escapeHtml(queue.agentModel)}</code> ·
+        Items: <strong>${queue.items.length}</strong> ·
+        Generated: ${escapeHtml(queue.generatedAt)}
+      </div>
+    </div>
+  </header>
+
+  ${warningBannerHtml}
+
+  <section class="toolbar" aria-label="Labelling controls">
+    <div class="toolbar-top">
+      <label class="annotator-box">
+        <span>Annotator ID:</span>
+        <input id="annotator-id" type="text" value="qa_1" placeholder="qa_1 or qa_2" />
+      </label>
+      <div class="action-btns">
+        <input id="import-json-input" type="file" accept="application/json,.json" style="display:none" />
+        <button type="button" class="btn" id="import-json-btn">Import JSON</button>
+        <button type="button" class="btn btn-primary" id="download-json-btn">Download qa_labels_qa_1.json</button>
+      </div>
+    </div>
+    <div class="progress-row">
+      <div class="progress-wrap">
+        <div class="mono muted-sm" id="progress-label">0 / ${queue.items.length} labelled (0%)</div>
+        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+      </div>
+      <div class="filters" role="tablist" aria-label="Filter items">
+        <button type="button" class="filter-btn active" data-filter="all">All</button>
+        <button type="button" class="filter-btn" data-filter="unlabelled">Unlabelled</button>
+        <button type="button" class="filter-btn" data-filter="pass">Pass</button>
+        <button type="button" class="filter-btn" data-filter="fail">Fail</button>
+        <button type="button" class="filter-btn" data-filter="unsure">Unsure</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="kbd-hint">
+    Shortcuts: <code>P</code> = Pass · <code>F</code> = Fail · <code>U</code> = Unsure ·
+    <code>J</code> / <code>↓</code> = Next item · <code>K</code> / <code>↑</code> = Previous item · Auto-saved to localStorage.
+  </div>
+
+  <main id="items-container">
+    ${initialCardsHtml}
+  </main>
+</div>
+
+<script>
+(function () {
+  const QUEUE = ${safeJsonForInlineScript(blindPayload)};
+  const annotatorInput = document.getElementById('annotator-id');
+  const downloadBtn = document.getElementById('download-json-btn');
+  const importBtn = document.getElementById('import-json-btn');
+  const importInput = document.getElementById('import-json-input');
+  const progressLabel = document.getElementById('progress-label');
+  const progressFill = document.getElementById('progress-fill');
+  const cards = Array.from(document.querySelectorAll('.item-card'));
+  const filterBtns = Array.from(document.querySelectorAll('.filter-btn'));
+
+  let activeIndex = 0;
+  let activeFilter = 'all';
+  let stateByItemId = {};
+
+  function sanitizeAnnotatorId() {
+    const raw = (annotatorInput.value || 'qa_1').trim();
+    return raw.replace(/[^A-Za-z0-9_-]/g, '_') || 'qa_1';
+  }
+
+  function storageKey() {
+    return 'agy_dual_qa_labels:' + QUEUE.queueHash + ':' + sanitizeAnnotatorId();
+  }
+
+  function loadFromStorage() {
+    stateByItemId = {};
+    try {
+      const saved = localStorage.getItem(storageKey());
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') stateByItemId = parsed;
+      }
+    } catch (_) {}
+  }
+
+  function saveToStorage() {
+    try {
+      localStorage.setItem(storageKey(), JSON.stringify(stateByItemId));
+    } catch (_) {}
+  }
+
+  function setLabel(index, label) {
+    const item = QUEUE.items[index];
+    if (!item) return;
+    const prev = stateByItemId[item.id] || {};
+    stateByItemId[item.id] = {
+      itemId: item.id,
+      label: label,
+      note: prev.note || '',
+      labelledAt: new Date().toISOString(),
+    };
+    saveToStorage();
+    renderState();
+  }
+
+  function setNote(index, note) {
+    const item = QUEUE.items[index];
+    if (!item) return;
+    const prev = stateByItemId[item.id] || { itemId: item.id };
+    stateByItemId[item.id] = {
+      itemId: item.id,
+      label: prev.label || undefined,
+      note: note,
+      labelledAt: prev.labelledAt || new Date().toISOString(),
+    };
+    saveToStorage();
+  }
+
+  function renderState() {
+    const annotator = sanitizeAnnotatorId();
+    downloadBtn.textContent = 'Download qa_labels_' + annotator + '.json';
+
+    let labelledCount = 0;
+    QUEUE.items.forEach(function (item, idx) {
+      const entry = stateByItemId[item.id];
+      const lbl = entry && entry.label;
+      if (lbl === 'pass' || lbl === 'fail' || lbl === 'unsure') labelledCount += 1;
+
+      const card = cards[idx];
+      if (!card) return;
+      card.classList.toggle('focused', idx === activeIndex);
+
+      const passBtn = card.querySelector('.pass-btn');
+      const failBtn = card.querySelector('.fail-btn');
+      const unsureBtn = card.querySelector('.unsure-btn');
+      const noteInput = card.querySelector('.note-input');
+
+      passBtn.classList.toggle('selected-pass', lbl === 'pass');
+      failBtn.classList.toggle('selected-fail', lbl === 'fail');
+      unsureBtn.classList.toggle('selected-unsure', lbl === 'unsure');
+      if (document.activeElement !== noteInput) {
+        noteInput.value = (entry && entry.note) || '';
+      }
+
+      let visible = true;
+      if (activeFilter === 'unlabelled') visible = !lbl;
+      else if (activeFilter !== 'all') visible = lbl === activeFilter;
+      card.classList.toggle('hidden', !visible);
+    });
+
+    const total = QUEUE.items.length;
+    const pct = total > 0 ? Math.round((labelledCount / total) * 100) : 0;
+    progressLabel.textContent = labelledCount + ' / ' + total + ' labelled (' + pct + '%)';
+    progressFill.style.width = pct + '%';
+  }
+
+  function moveFocus(delta) {
+    const visibleIndices = cards
+      .map(function (c, i) { return c.classList.contains('hidden') ? -1 : i; })
+      .filter(function (i) { return i >= 0; });
+    if (visibleIndices.length === 0) return;
+    const pos = visibleIndices.indexOf(activeIndex);
+    const nextPos = pos === -1 ? 0 : Math.max(0, Math.min(visibleIndices.length - 1, pos + delta));
+    activeIndex = visibleIndices[nextPos];
+    renderState();
+    cards[activeIndex].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  document.addEventListener('click', function (ev) {
+    const btn = ev.target.closest('[data-action="label"]');
+    if (btn) {
+      const idx = Number(btn.getAttribute('data-index'));
+      const choice = btn.getAttribute('data-choice');
+      activeIndex = idx;
+      setLabel(idx, choice);
+      return;
+    }
+    const card = ev.target.closest('.item-card');
+    if (card) {
+      activeIndex = Number(card.getAttribute('data-index'));
+      renderState();
+    }
+  });
+
+  document.addEventListener('input', function (ev) {
+    if (ev.target && ev.target.hasAttribute('data-note-index')) {
+      const idx = Number(ev.target.getAttribute('data-note-index'));
+      setNote(idx, ev.target.value);
+    }
+  });
+
+  annotatorInput.addEventListener('change', function () {
+    loadFromStorage();
+    renderState();
+  });
+
+  filterBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      activeFilter = btn.getAttribute('data-filter') || 'all';
+      filterBtns.forEach(function (b) { b.classList.toggle('active', b === btn); });
+      renderState();
+    });
+  });
+
+  document.addEventListener('keydown', function (ev) {
+    const tag = (ev.target && ev.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const key = ev.key.toLowerCase();
+    if (key === 'p') { ev.preventDefault(); setLabel(activeIndex, 'pass'); moveFocus(1); }
+    else if (key === 'f') { ev.preventDefault(); setLabel(activeIndex, 'fail'); moveFocus(1); }
+    else if (key === 'u') { ev.preventDefault(); setLabel(activeIndex, 'unsure'); moveFocus(1); }
+    else if (key === 'j' || ev.key === 'ArrowDown') { ev.preventDefault(); moveFocus(1); }
+    else if (key === 'k' || ev.key === 'ArrowUp') { ev.preventDefault(); moveFocus(-1); }
+  });
+
+  importBtn.addEventListener('click', function () { importInput.click(); });
+  importInput.addEventListener('change', function () {
+    const file = importInput.files && importInput.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function () {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (parsed.annotatorId) annotatorInput.value = parsed.annotatorId;
+        stateByItemId = {};
+        (parsed.labels || []).forEach(function (entry) {
+          if (entry && entry.itemId) stateByItemId[entry.itemId] = entry;
+        });
+        saveToStorage();
+        renderState();
+      } catch (err) {
+        alert('Invalid QA label JSON file: ' + err);
+      }
+    };
+    reader.readAsText(file);
+  });
+
+  downloadBtn.addEventListener('click', function () {
+    const annotatorId = sanitizeAnnotatorId();
+    const labels = QUEUE.items
+      .map(function (item) { return stateByItemId[item.id]; })
+      .filter(function (e) {
+        return e && (e.label === 'pass' || e.label === 'fail' || e.label === 'unsure');
+      })
+      .map(function (e) {
+        const out = {
+          itemId: e.itemId,
+          label: e.label,
+          labelledAt: e.labelledAt || new Date().toISOString(),
+        };
+        if (e.note && e.note.trim()) out.note = e.note.trim();
+        return out;
+      });
+
+    const payload = {
+      schemaVersion: 1,
+      annotatorId: annotatorId,
+      submittedAt: new Date().toISOString(),
+      queueHash: QUEUE.queueHash,
+      labels: labels,
+    };
+
+    const blob = new Blob([JSON.stringify(payload, null, 2) + '\\n'], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'qa_labels_' + annotatorId + '.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
+
+  loadFromStorage();
+  renderState();
+})();
+</script>
+</body>
+</html>`;
 }
