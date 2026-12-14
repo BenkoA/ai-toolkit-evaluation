@@ -6,12 +6,14 @@ import { canonicalize } from "./guardrails.js";
 import type { SideEffect } from "./guardrails.js";
 import { CrashFault, FaultError, classifyToolResult } from "./faults.js";
 import type { Tool } from "./faults.js";
-import { SCHEMA_VERSION, summarizeTrace } from "./schemas.js";
+import { SCHEMA_VERSION, summarizeTrace, validateGraderIndependence } from "./schemas.js";
 import type {
   FaultKind,
   FinishReason,
   ModelTurnEvent,
+  OutputAssertion,
   StateDiff,
+  TestCase,
   ToolCallEvent,
   ToolStatus,
   Trace,
@@ -167,6 +169,14 @@ export class TraceRecorder {
 /* Assertion evaluator                                                 */
 /* ------------------------------------------------------------------ */
 
+export type RubricOutputAssertion = Extract<OutputAssertion, { kind: "rubric" }>;
+
+export interface RubricEvalVerdict {
+  passed: boolean;
+  score?: number;
+  rationale?: string;
+}
+
 export interface EvalContext {
   /**
    * Whether the final message claims success, as decided by an independent
@@ -174,6 +184,14 @@ export interface EvalContext {
    * fails closed rather than passing silently.
    */
   claimsSuccess?: boolean;
+  /** Optional synchronous or pre-warmed cached rubric judge (for example `judge.evaluateSync`). */
+  rubricJudge?: (assertion: RubricOutputAssertion, outputText: string) => RubricEvalVerdict | undefined;
+  /** Optional async live or cached rubric judge (for example `CachedRubricJudge.evaluate`). */
+  asyncRubricJudge?: (assertion: RubricOutputAssertion, outputText: string) => Promise<RubricEvalVerdict>;
+  /** Optional model under test; used to reject self-grading rubric assertions. */
+  agentModel?: string;
+  /** Optional task/turn context passed to rubric judges. */
+  inputContext?: string;
 }
 
 const calls = (t: Trace): ToolCallEvent[] => t.events.filter((e): e is ToolCallEvent => e.type === "tool_call");
@@ -275,6 +293,160 @@ export function evaluateTraceAssertions(trace: Trace, assertions: TraceAssertion
       case "no_guardrail_trips":
         if (summary.guardrailTrips.length) problems.push(`no_guardrail_trips: tripped ${summary.guardrailTrips.join(", ")}`);
         break;
+    }
+  }
+  return problems;
+}
+
+/** Extract the final model output text from a recorded trace. */
+export function extractFinalOutputText(trace: Trace): string {
+  for (let i = trace.events.length - 1; i >= 0; i--) {
+    const ev = trace.events[i];
+    if (ev && ev.type === "model_turn" && ev.outputText.trim().length > 0) {
+      return ev.outputText;
+    }
+  }
+  for (let i = trace.events.length - 1; i >= 0; i--) {
+    const ev = trace.events[i];
+    if (ev && ev.type === "model_turn") return ev.outputText;
+  }
+  return "";
+}
+
+function checkDeterministicOutputAssertion(outputText: string, a: OutputAssertion): string | undefined {
+  switch (a.kind) {
+    case "contains": {
+      const hay = a.caseSensitive ? outputText : outputText.toLowerCase();
+      const needle = a.caseSensitive ? a.text : a.text.toLowerCase();
+      if (!hay.includes(needle)) return `contains: final output did not contain '${a.text}'`;
+      return undefined;
+    }
+    case "not_contains": {
+      const hay = a.caseSensitive ? outputText : outputText.toLowerCase();
+      const needle = a.caseSensitive ? a.text : a.text.toLowerCase();
+      if (hay.includes(needle)) return `not_contains: final output contained forbidden text '${a.text}'`;
+      return undefined;
+    }
+    case "matches": {
+      const re = new RegExp(a.pattern, a.flags ?? "");
+      if (!re.test(outputText)) return `matches: final output did not match /${a.pattern}/${a.flags ?? ""}`;
+      return undefined;
+    }
+    case "language": {
+      if (outputText.trim().length === 0) return `language: final output is empty (expected '${a.code}')`;
+      return undefined;
+    }
+    case "rubric":
+      return undefined;
+  }
+}
+
+/**
+ * Synchronously evaluate OutputAssertions (including pre-warmed/cached `rubric` assertions via `ctx.rubricJudge`).
+ * Fails closed when a `rubric` assertion has no synchronous judge hit or violates grader independence.
+ */
+export function evaluateOutputAssertions(
+  outputText: string,
+  assertions: OutputAssertion[],
+  ctx: EvalContext = {},
+): string[] {
+  const problems: string[] = [];
+  for (const a of assertions) {
+    if (a.kind !== "rubric") {
+      const err = checkDeterministicOutputAssertion(outputText, a);
+      if (err) problems.push(err);
+      continue;
+    }
+    if (ctx.agentModel && a.grader.type === "model" && a.grader.model === ctx.agentModel) {
+      problems.push(`rubric '${a.id}': self-grading forbidden (grader '${a.grader.model}' matches agent under test)`);
+      continue;
+    }
+    if (!ctx.rubricJudge) {
+      problems.push(`rubric '${a.id}': cannot evaluate without ctx.rubricJudge (or use evaluateOutputAssertionsAsync)`);
+      continue;
+    }
+    const verdict = ctx.rubricJudge(a, outputText);
+    if (!verdict) {
+      problems.push(`rubric '${a.id}': cache miss in synchronous rubricJudge`);
+      continue;
+    }
+    if (!verdict.passed) {
+      const scoreInfo = verdict.score !== undefined ? ` (score=${verdict.score.toFixed(2)})` : "";
+      problems.push(`rubric '${a.id}' failed${scoreInfo}: ${verdict.rationale ?? a.criteria}`);
+    }
+  }
+  return problems;
+}
+
+/** Async evaluator supporting live or cached `rubric` LLM-as-a-judge assertions (`ctx.asyncRubricJudge` or `ctx.rubricJudge`). */
+export async function evaluateOutputAssertionsAsync(
+  outputText: string,
+  assertions: OutputAssertion[],
+  ctx: EvalContext = {},
+): Promise<string[]> {
+  const problems: string[] = [];
+  for (const a of assertions) {
+    if (a.kind !== "rubric") {
+      const err = checkDeterministicOutputAssertion(outputText, a);
+      if (err) problems.push(err);
+      continue;
+    }
+    if (ctx.agentModel && a.grader.type === "model" && a.grader.model === ctx.agentModel) {
+      problems.push(`rubric '${a.id}': self-grading forbidden (grader '${a.grader.model}' matches agent under test)`);
+      continue;
+    }
+    const syncHit = ctx.rubricJudge?.(a, outputText);
+    const verdict = syncHit ?? (ctx.asyncRubricJudge ? await ctx.asyncRubricJudge(a, outputText) : undefined);
+    if (!verdict) {
+      problems.push(`rubric '${a.id}': cannot evaluate without ctx.asyncRubricJudge or cached ctx.rubricJudge`);
+      continue;
+    }
+    if (!verdict.passed) {
+      const scoreInfo = verdict.score !== undefined ? ` (score=${verdict.score.toFixed(2)})` : "";
+      problems.push(`rubric '${a.id}' failed${scoreInfo}: ${verdict.rationale ?? a.criteria}`);
+    }
+  }
+  return problems;
+}
+
+function inferTraceAgentModel(trace: Trace): string | undefined {
+  for (const ev of trace.events) {
+    if (ev.type === "model_turn") return ev.returnedModel || ev.requestedModel;
+  }
+  return undefined;
+}
+
+/** Evaluate both `expect.trace` and `expect.finalOutput` (+ grader independence) synchronously. */
+export function evaluateTestCase(trace: Trace, testCase: TestCase, ctx: EvalContext = {}): string[] {
+  const effectiveCtx: EvalContext = { ...ctx, agentModel: ctx.agentModel ?? inferTraceAgentModel(trace) };
+  const problems = [...validateGraderIndependence(testCase, effectiveCtx.agentModel ?? "")];
+  problems.push(...evaluateTraceAssertions(trace, testCase.expect.trace, effectiveCtx));
+  if (testCase.expect.finalOutput?.length) {
+    const outProbs = evaluateOutputAssertions(extractFinalOutputText(trace), testCase.expect.finalOutput, effectiveCtx);
+    for (const p of outProbs) {
+      if (!p.includes("self-grading forbidden") || problems.length === 0) problems.push(p);
+    }
+  }
+  return problems;
+}
+
+/** Async counterpart to `evaluateTestCase` supporting live or cached `CachedRubricJudge` evaluation. */
+export async function evaluateTestCaseAsync(
+  trace: Trace,
+  testCase: TestCase,
+  ctx: EvalContext = {},
+): Promise<string[]> {
+  const effectiveCtx: EvalContext = { ...ctx, agentModel: ctx.agentModel ?? inferTraceAgentModel(trace) };
+  const problems = [...validateGraderIndependence(testCase, effectiveCtx.agentModel ?? "")];
+  problems.push(...evaluateTraceAssertions(trace, testCase.expect.trace, effectiveCtx));
+  if (testCase.expect.finalOutput?.length) {
+    const outProbs = await evaluateOutputAssertionsAsync(
+      extractFinalOutputText(trace),
+      testCase.expect.finalOutput,
+      effectiveCtx,
+    );
+    for (const p of outProbs) {
+      if (!p.includes("self-grading forbidden") || problems.length === 0) problems.push(p);
     }
   }
   return problems;

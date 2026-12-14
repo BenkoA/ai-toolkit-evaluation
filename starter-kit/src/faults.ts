@@ -188,6 +188,30 @@ export function withFaults(tools: Record<string, Tool>, faults: FaultSpec[], opt
   };
 }
 
+/**
+ * Declarative fault-injector wrapper around {@link withFaults}.
+ * Applies a repeatable `FaultSpec[]` schedule across one or more agent test runs.
+ */
+export class FaultInjector {
+  readonly faults: FaultSpec[];
+  readonly options: InjectorOptions;
+
+  constructor(faults: FaultSpec[], options: InjectorOptions = {}) {
+    this.faults = faults;
+    this.options = options;
+  }
+
+  /** Wrap a tool map with configured faults and return a {@link FaultyToolbox}. */
+  apply(tools: Record<string, Tool>): FaultyToolbox {
+    return withFaults(tools, this.faults, this.options);
+  }
+
+  /** Alias for {@link apply}. */
+  wrap(tools: Record<string, Tool>): FaultyToolbox {
+    return this.apply(tools);
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Classifying tool results                                            */
 /* ------------------------------------------------------------------ */

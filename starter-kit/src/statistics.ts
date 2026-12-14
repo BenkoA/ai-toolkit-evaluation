@@ -1,3 +1,5 @@
+import { wilson } from './stats.js';
+
 export interface WilsonInterval {
   successes: number;
   total: number;
@@ -16,6 +18,9 @@ const Z_SCORES: Record<number, number> = {
 /**
  * Computes the Wilson score confidence interval for a binomial pass rate.
  * Recommended over naive normal approximation for small sample sizes (N = 3..30).
+ *
+ * @see wilson — Recommended v2 core helper in `production-agent-testing-kit/stats`.
+ * @see releaseGate — Recommended v2 multi-task release gate in `production-agent-testing-kit/compare`.
  */
 export function wilsonScoreInterval(
   successes: number,
@@ -30,6 +35,18 @@ export function wilsonScoreInterval(
   }
 
   const z = Z_SCORES[confidence];
+  if (Number.isInteger(successes) && Number.isInteger(total)) {
+    const { rate, low, high } = wilson(successes, total, z);
+    return {
+      successes,
+      total,
+      passRate: rate,
+      lowerBound: low,
+      upperBound: high,
+      confidence,
+    };
+  }
+
   const p = successes / total;
   const z2 = z * z;
   const denom = 1 + z2 / total;
@@ -56,6 +73,9 @@ export interface MultiRunReport extends WilsonInterval {
 /**
  * Runs a non-deterministic evaluation N times and gates on the Wilson lower bound
  * rather than a single lucky pass.
+ *
+ * @see evaluateSequential — Sequential 3-or-N stopping rule to cut eval token spend.
+ * @see releaseGate — Recommended v2 suite-level release gate (`production-agent-testing-kit/compare`).
  */
 export async function evaluateMultiRun(
   fn: (runIndex: number) => Promise<void>,
@@ -148,6 +168,8 @@ export interface CaseVerdict {
 /**
  * Per-case non-regression prohibition ("no previously passing case may fail").
  * Prevents suite-level averages from hiding individual anchor regressions.
+ *
+ * @see comparePaired — Recommended v2 paired A/B evaluation (`production-agent-testing-kit/compare`).
  */
 export function assertNoRegression(
   baseline: CaseVerdict[],

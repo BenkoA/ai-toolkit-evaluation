@@ -15,7 +15,7 @@ describe('Collaborative Curation Parser', () => {
     const mdPath = resolve(import.meta.dirname, '../test_cases/golden_cases.md');
     const cases = loadCuratedCases(mdPath);
 
-    expect(cases).toHaveLength(8);
+    expect(cases.length).toBeGreaterThanOrEqual(40);
     expect(cases[0]).toMatchObject({
       id: 'TC-001',
       category: 'happy-path',
@@ -28,9 +28,12 @@ describe('Collaborative Curation Parser', () => {
 
   it('loads and parses golden_cases.csv with quoted commas', () => {
     const csvPath = resolve(import.meta.dirname, '../test_cases/golden_cases.csv');
+    const mdPath = resolve(import.meta.dirname, '../test_cases/golden_cases.md');
     const cases = loadCuratedCases(csvPath);
+    const mdCases = loadCuratedCases(mdPath);
 
-    expect(cases).toHaveLength(4);
+    expect(cases.length).toBeGreaterThanOrEqual(40);
+    expect(cases).toHaveLength(mdCases.length);
     expect(cases[0].criticalTools).toEqual(['lookup_sku', 'create_order']);
     expect(cases[3].notes).toContain('placeholder');
   });

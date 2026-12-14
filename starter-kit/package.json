@@ -2,13 +2,94 @@
   "name": "production-agent-testing-kit",
   "version": "0.1.0",
   "description": "TypeScript trajectory evaluation harness, silent-failure assertions, Wilson confidence calculator, and 1-click failure ingestion for production AI agents.",
+  "license": "UNLICENSED",
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./assertions": {
+      "types": "./dist/entries/assertions.d.ts",
+      "import": "./dist/entries/assertions.js",
+      "default": "./dist/entries/assertions.js"
+    },
+    "./stats": {
+      "types": "./dist/entries/stats.d.ts",
+      "import": "./dist/entries/stats.js",
+      "default": "./dist/entries/stats.js"
+    },
+    "./faults": {
+      "types": "./dist/entries/faults.d.ts",
+      "import": "./dist/entries/faults.js",
+      "default": "./dist/entries/faults.js"
+    },
+    "./pipeline": {
+      "types": "./dist/entries/pipeline.d.ts",
+      "import": "./dist/entries/pipeline.js",
+      "default": "./dist/entries/pipeline.js"
+    },
+    "./schemas": {
+      "types": "./dist/schemas.d.ts",
+      "import": "./dist/schemas.js",
+      "default": "./dist/schemas.js"
+    },
+    "./harness": {
+      "types": "./dist/harness.d.ts",
+      "import": "./dist/harness.js",
+      "default": "./dist/harness.js"
+    },
+    "./guardrails": {
+      "types": "./dist/guardrails.d.ts",
+      "import": "./dist/guardrails.js",
+      "default": "./dist/guardrails.js"
+    },
+    "./compare": {
+      "types": "./dist/compare.d.ts",
+      "import": "./dist/compare.js",
+      "default": "./dist/compare.js"
+    },
+    "./adapters": {
+      "types": "./dist/adapters.d.ts",
+      "import": "./dist/adapters.js",
+      "default": "./dist/adapters.js"
+    },
+    "./report": {
+      "types": "./dist/report.d.ts",
+      "import": "./dist/report.js",
+      "default": "./dist/report.js"
+    },
+    "./judge": {
+      "types": "./dist/entries/judge.d.ts",
+      "import": "./dist/entries/judge.js",
+      "default": "./dist/entries/judge.js"
+    }
+  },
+  "files": [
+    "dist",
+    "tools",
+    "docs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
+    "tutorial": "vitest run examples/tutorial",
+    "example": "npm run build --silent && node examples/refund-agent/run.ts",
+    "golden:sync": "npm run build --silent && node scripts/sync-golden-cases.ts",
+    "check:golden": "npm run build --silent && node scripts/sync-golden-cases.ts --check",
+    "check:pii": "npm run build --silent && node scripts/check-pii.ts",
+    "check:judge": "npm run build --silent && node scripts/check-judge-calibration.ts",
+    "report": "npm run build --silent && node scripts/run-report.ts",
+    "ci:pr": "npm run typecheck && npm run build && npm run check:pii && npm run check:golden && npm run check:judge && npm test && npm run report -- --mode=pr",
+    "ci:nightly": "npm run build && node scripts/run-report.ts --mode=nightly --enforce-gate",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "build": "tsc"
   },
   "dependencies": {

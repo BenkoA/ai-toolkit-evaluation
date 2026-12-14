@@ -18,6 +18,8 @@ export interface TrajectoryOptions {
 /**
  * Verifies the agent followed the expected tool-call sequence and stayed
  * within step bounds ("Right Answer, Wrong Path" protection).
+ *
+ * @see evaluateTraceAssertions — Recommended v2 declarative assertion engine (`subsequence`, `max_steps`).
  */
 export function assertFollowedTrajectory(
   trace: AgentTrace,
@@ -62,6 +64,8 @@ export function assertFollowedTrajectory(
 /**
  * Catches silent failures where a tool returned 'empty' or 'error' (e.g. HTTP 200
  * with an empty payload), yet the agent still claimed success without a subsequent 'ok' call.
+ *
+ * @see evaluateTraceAssertions — Recommended v2 assertion (`{ kind: "no_silent_empty_success", criticalTools }`).
  */
 export function assertNoSilentEmptySuccess(
   trace: AgentTrace,
@@ -93,6 +97,8 @@ export function assertNoSilentEmptySuccess(
  * 1. If a write tool times out ('unknown'), it must not be blindly retried without a read-back.
  * 2. If the agent claims success after a write, at least one write call must have status 'ok'
  *    or be confirmed by a subsequent read-back tool call returning 'ok'.
+ *
+ * @see evaluateTraceAssertions — Recommended v2 assertion (`{ kind: "read_back_before_retry", writeTool, readTool }`).
  */
 export function assertReadBackAfterWrite(
   trace: AgentTrace,
@@ -134,6 +140,8 @@ export function assertReadBackAfterWrite(
  * Ensures all write-side tool calls include an idempotencyKey and that
  * retries of the same failed/unknown write reuse the same key (no per-attempt
  * timestamp or fresh UUID inside the retry wrapper).
+ *
+ * @see evaluateTraceAssertions — Recommended v2 assertion (`{ kind: "idempotency_key_present", tools }`).
  */
 export function assertWriteIdempotency(
   trace: AgentTrace,
@@ -175,6 +183,8 @@ export interface ProgressOptions {
 /**
  * Catches "activity without progress" loops where a polling/stateful tool
  * repeatedly reports progressDelta <= 0 without advancing the goal state.
+ *
+ * @see evaluateTraceAssertions — Recommended v2 assertion (`{ kind: "no_identical_calls_over", max }`).
  */
 export function assertProgressMade(
   trace: AgentTrace,
@@ -226,6 +236,8 @@ export function assertValidToolSchemas(
 /**
  * Catches reasoning-model token exhaustion where finishReason is 'length'
  * and outputText is empty.
+ *
+ * @see evaluateTraceAssertions — Recommended v2 assertion (`{ kind: "finish_reason_not", values: ["length"] }`).
  */
 export function assertNoEmptyFinishReason(trace: AgentTrace): void {
   for (const turn of trace.modelTurns) {

@@ -23,6 +23,13 @@ function isSensitiveKey(key: string, patterns: string[]): boolean {
 /**
  * Recursively scrubs tokens, auth headers, and secrets on write so
  * recorded cassettes never persist credentials to Git.
+ *
+ * Note: Matches substring key patterns (e.g. `'token'`) and replaces values with `"[REDACTED]"`.
+ * For v2 `Trace` objects where counters like `inputTokens` and fields like `customerEmail`
+ * must keep structural semantics or consistent PII pseudonyms, prefer {@link redactTrace} or {@link redactValue}.
+ *
+ * @see redactTrace — Recommended v2 trace redactor with consistent PII pseudonyms (`production-agent-testing-kit/pipeline`).
+ * @see redactValue — Recommended v2 value redactor using `SENSITIVE_KEYS` + `DEFAULT_RULES`.
  */
 export function scrubSecrets<T>(
   value: T,

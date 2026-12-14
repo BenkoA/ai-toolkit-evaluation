@@ -14,6 +14,10 @@ export * from './compare.js';
 export * from './faults.js';
 export * from './pipeline.js';
 export * from './adapters.js';
+export * from './report.js';
+export * from './mutations.js';
+export * from './llm-replay.js';
+export * from './judge.js';
 
 // Namespace exports for schemas and harness + direct root exports with clear aliases
 // for the 4 type names that overlap with v1 (FinishReason, ToolCallEvent, ModelTurnEvent, RecorderOptions).
@@ -66,7 +70,14 @@ export {
 export {
   TraceRecorder,
   evaluateTraceAssertions,
+  evaluateOutputAssertions,
+  evaluateOutputAssertionsAsync,
+  evaluateTestCase,
+  evaluateTestCaseAsync,
+  extractFinalOutputText,
   type RecorderOptions as TraceRecorderOptions,
   type WrapOptions,
   type EvalContext,
+  type RubricEvalVerdict,
+  type RubricOutputAssertion,
 } from './harness.js';

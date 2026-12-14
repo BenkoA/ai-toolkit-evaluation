@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "production-agent-testing-kit": ["./src/index.ts"],
+      "production-agent-testing-kit/assertions": ["./src/entries/assertions.ts"],
+      "production-agent-testing-kit/stats": ["./src/entries/stats.ts"],
+      "production-agent-testing-kit/faults": ["./src/entries/faults.ts"],
+      "production-agent-testing-kit/pipeline": ["./src/entries/pipeline.ts"],
+      "production-agent-testing-kit/judge": ["./src/entries/judge.ts"],
+      "production-agent-testing-kit/*": ["./src/*.ts"]
+    }
+  },
+  "include": ["src/**/*", "examples/**/*", "scripts/**/*"],
+  "exclude": ["node_modules", "dist", "tests"]
+}

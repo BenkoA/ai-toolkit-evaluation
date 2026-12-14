@@ -1,3 +1,11 @@
+# GitHub Actions template for Production Agent Testing Kit.
+#
+# Layout note:
+# - Monorepo / subfolder layout (default below): copy this file to `<repo-root>/.github/workflows/agent-evals.yml`
+#   so paths (`working-directory: starter-kit`, `starter-kit/package-lock.json`, `starter-kit/reports/`) resolve from repo root.
+# - Standalone repo layout (if `starter-kit/` itself is your git root): remove `working-directory: starter-kit`
+#   and strip the `starter-kit/` prefix from `cache-dependency-path` and `upload-artifact` `path`.
+
 name: Agent Trajectory Evals
 
 on:
@@ -6,13 +14,14 @@ on:
   push:
     branches: [main]
   schedule:
-    # Daily scheduled run to detect silent model/environment drift over time
+    # Nightly multi-run statistical evaluation (06:00 UTC) to detect model/provider drift
     - cron: '0 6 * * *'
   workflow_dispatch:
 
 jobs:
-  deterministic-evals:
-    name: Fast Deterministic Trajectory & Schema Checks
+  pr-gate:
+    name: PR Gate — Deterministic Trajectory, PII & Schema Checks ($0 API)
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -33,5 +42,68 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Run trajectory & silent-failure evals
+      - name: Build package
+        run: npm run build
+
+      - name: Scan fixtures & cassettes for unredacted PII / secrets
+        run: npm run check:pii
+
+      - name: Verify golden_cases.csv and golden_cases.md are in sync
+        run: npm run check:golden
+
+      - name: Verify rubric judge calibration (Cohen's kappa >= 0.60)
+        run: npm run check:judge
+
+      - name: Run trajectory & silent-failure unit tests
         run: npm test
+
+      - name: Generate eval dashboard & GitHub Job Summary (PR mode)
+        run: npm run report -- --mode=pr
+
+      - name: Upload PR eval report artifacts (HTML, JSON, JUnit XML)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-eval-report-pr
+          path: |
+            starter-kit/reports/eval-report.html
+            starter-kit/reports/eval-report.json
+            starter-kit/reports/eval-report.xml
+            starter-kit/reports/eval-summary.md
+
+  nightly-eval:
+    name: Nightly Statistical Eval — Sequential Wilson Gate & Spend Cap
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: starter-kit
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: starter-kit/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run multi-run sequential evals with releaseGate & RunBudget
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: npm run ci:nightly
+
+      - name: Upload Nightly eval report artifacts (HTML, JSON, JUnit XML)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-eval-report-nightly
+          path: |
+            starter-kit/reports/eval-report.html
+            starter-kit/reports/eval-report.json
+            starter-kit/reports/eval-report.xml
+            starter-kit/reports/eval-summary.md
