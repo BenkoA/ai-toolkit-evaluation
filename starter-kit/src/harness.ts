@@ -6,6 +6,7 @@ import { canonicalize } from "./guardrails.js";
 import type { SideEffect } from "./guardrails.js";
 import { CrashFault, FaultError, classifyToolResult } from "./faults.js";
 import type { Tool } from "./faults.js";
+import { checkLanguageAssertion } from "./language-detect.js";
 import { SCHEMA_VERSION, summarizeTrace, validateGraderIndependence } from "./schemas.js";
 import type {
   FaultKind,
@@ -87,7 +88,7 @@ export class TraceRecorder {
       outputText: p.outputText,
       requestedToolCallIds: p.requestedToolCallIds ?? [],
       usage: p.usage ? { ...p.usage } : { inputTokens: 100, outputTokens: 20 },
-      costUsd: p.costUsd ?? 0.001,
+      costUsd: p.costUsd ?? 0,
       latencyMs: p.latencyMs ?? 10,
     };
     this.events.push(e);
@@ -192,6 +193,8 @@ export interface EvalContext {
   agentModel?: string;
   /** Optional task/turn context passed to rubric judges. */
   inputContext?: string;
+  /** Optional per-turn assistant reply texts aligned with `testCase.turns[i]`. */
+  turnOutputs?: string[];
 }
 
 const calls = (t: Trace): ToolCallEvent[] => t.events.filter((e): e is ToolCallEvent => e.type === "tool_call");
@@ -313,6 +316,33 @@ export function extractFinalOutputText(trace: Trace): string {
   return "";
 }
 
+/**
+ * For each `user_turn` event in `trace.events`, collects the last non-empty
+ * `model_turn.outputText` before the next `user_turn` (or `""` if none).
+ */
+export function extractTurnOutputTexts(trace: Trace): string[] {
+  const outputs: string[] = [];
+  let seenUserTurn = false;
+  let lastNonEmpty = "";
+  for (const ev of trace.events) {
+    if (ev.type === "user_turn") {
+      if (seenUserTurn) {
+        outputs.push(lastNonEmpty);
+      }
+      seenUserTurn = true;
+      lastNonEmpty = "";
+    } else if (ev.type === "model_turn" && seenUserTurn) {
+      if (ev.outputText.trim().length > 0) {
+        lastNonEmpty = ev.outputText;
+      }
+    }
+  }
+  if (seenUserTurn) {
+    outputs.push(lastNonEmpty);
+  }
+  return outputs;
+}
+
 function checkDeterministicOutputAssertion(outputText: string, a: OutputAssertion): string | undefined {
   switch (a.kind) {
     case "contains": {
@@ -333,8 +363,7 @@ function checkDeterministicOutputAssertion(outputText: string, a: OutputAssertio
       return undefined;
     }
     case "language": {
-      if (outputText.trim().length === 0) return `language: final output is empty (expected '${a.code}')`;
-      return undefined;
+      return checkLanguageAssertion(outputText, a.code);
     }
     case "rubric":
       return undefined;
@@ -416,11 +445,25 @@ function inferTraceAgentModel(trace: Trace): string | undefined {
   return undefined;
 }
 
-/** Evaluate both `expect.trace` and `expect.finalOutput` (+ grader independence) synchronously. */
+/** Evaluate `expect.trace`, per-turn `turns[i].expect`, and `expect.finalOutput` (+ grader independence) synchronously. */
 export function evaluateTestCase(trace: Trace, testCase: TestCase, ctx: EvalContext = {}): string[] {
   const effectiveCtx: EvalContext = { ...ctx, agentModel: ctx.agentModel ?? inferTraceAgentModel(trace) };
   const problems = [...validateGraderIndependence(testCase, effectiveCtx.agentModel ?? "")];
   problems.push(...evaluateTraceAssertions(trace, testCase.expect.trace, effectiveCtx));
+  if (testCase.turns.some((t) => t.expect && t.expect.length > 0)) {
+    const extracted = extractTurnOutputTexts(trace);
+    for (let i = 0; i < testCase.turns.length; i++) {
+      const turnExpect = testCase.turns[i]?.expect;
+      if (!turnExpect?.length) continue;
+      const turnOut = ctx.turnOutputs?.[i] ?? extracted[i] ?? "";
+      const turnProbs = evaluateOutputAssertions(turnOut, turnExpect, effectiveCtx);
+      for (const p of turnProbs) {
+        if (!p.includes("self-grading forbidden") || problems.length === 0) {
+          problems.push(`turn[${i + 1}]: ${p}`);
+        }
+      }
+    }
+  }
   if (testCase.expect.finalOutput?.length) {
     const outProbs = evaluateOutputAssertions(extractFinalOutputText(trace), testCase.expect.finalOutput, effectiveCtx);
     for (const p of outProbs) {
@@ -439,6 +482,20 @@ export async function evaluateTestCaseAsync(
   const effectiveCtx: EvalContext = { ...ctx, agentModel: ctx.agentModel ?? inferTraceAgentModel(trace) };
   const problems = [...validateGraderIndependence(testCase, effectiveCtx.agentModel ?? "")];
   problems.push(...evaluateTraceAssertions(trace, testCase.expect.trace, effectiveCtx));
+  if (testCase.turns.some((t) => t.expect && t.expect.length > 0)) {
+    const extracted = extractTurnOutputTexts(trace);
+    for (let i = 0; i < testCase.turns.length; i++) {
+      const turnExpect = testCase.turns[i]?.expect;
+      if (!turnExpect?.length) continue;
+      const turnOut = ctx.turnOutputs?.[i] ?? extracted[i] ?? "";
+      const turnProbs = await evaluateOutputAssertionsAsync(turnOut, turnExpect, effectiveCtx);
+      for (const p of turnProbs) {
+        if (!p.includes("self-grading forbidden") || problems.length === 0) {
+          problems.push(`turn[${i + 1}]: ${p}`);
+        }
+      }
+    }
+  }
   if (testCase.expect.finalOutput?.length) {
     const outProbs = await evaluateOutputAssertionsAsync(
       extractFinalOutputText(trace),

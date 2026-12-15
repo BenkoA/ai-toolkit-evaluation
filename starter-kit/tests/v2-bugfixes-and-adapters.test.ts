@@ -24,6 +24,7 @@ import {
   redactTrace,
   releaseGate,
   scanForPii,
+  scanValueForPii,
   summarizeTrace,
   traceToAgentTrace,
   validateTestCase,
@@ -389,6 +390,9 @@ describe("v2 bugfix regressions and v1 <-> v2 adapters", () => {
           outcome: { status: "completed", finalText: JSON.stringify(tc.environment.toolStubs ?? []) },
         };
         expect(scanForPii(syntheticTrace)).toEqual([]);
+      } else if (file.endsWith(".frozen.json")) {
+        const frozen = JSON.parse(readFileSync(file, "utf8")) as unknown;
+        expect(scanValueForPii(frozen)).toEqual([]);
       } else if (file.endsWith(".json")) {
         const reg = JSON.parse(readFileSync(file, "utf8")) as RegressionTestCase;
         expect(scanForPii(agentTraceToTrace(reg.trace))).toEqual([]);

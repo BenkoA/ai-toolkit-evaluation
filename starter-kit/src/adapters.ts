@@ -330,3 +330,5 @@ export function traceToAgentTrace(
     },
   };
 }
+
+export * from './agent-under-test.js';

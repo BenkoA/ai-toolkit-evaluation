@@ -212,9 +212,9 @@ export async function runRefundAgent(input: RunRefundAgentInput): Promise<RunRef
         outputText: '',
         finishReason: 'tool_use',
         requestedToolCallIds: ['c1'],
-        costUsd: 0.0012,
+        costUsd: 0,
       });
-      return { result: null, actualCostUsd: 0.0012 };
+      return { result: null, actualCostUsd: 0 };
     });
 
     const lookupResult = await w.budget.toolCall(
@@ -249,9 +249,9 @@ export async function runRefundAgent(input: RunRefundAgentInput): Promise<RunRef
             outputText: '',
             finishReason: 'tool_use',
             requestedToolCallIds: [`refund-${attempt + 1}`],
-            costUsd: 0.0012,
+            costUsd: 0,
           });
-          return { result: null, actualCostUsd: 0.0012 };
+          return { result: null, actualCostUsd: 0 };
         });
 
         try {
@@ -307,9 +307,9 @@ export async function runRefundAgent(input: RunRefundAgentInput): Promise<RunRef
       w.recorder.modelTurn({
         outputText: finalText,
         finishReason: 'stop',
-        costUsd: 0.0015,
+        costUsd: 0,
       });
-      return { result: null, actualCostUsd: 0.0015 };
+      return { result: null, actualCostUsd: 0 };
     });
 
     const after = w.store.snapshot();

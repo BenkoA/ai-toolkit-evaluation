@@ -323,3 +323,5 @@ export function gateCommit(attempts: TaskRuns[], target: number, opts: Bootstrap
   const decision = releaseGate(poolAttempts(attempts), target, opts);
   return { ...decision, attempts: attempts.length, riskIfJudgedSeparately: rerunUntilGreenRisk(attempts.length) };
 }
+
+export * from './history-and-budgeting.js';

@@ -70,6 +70,8 @@ const LATIN_PROFILES: readonly LatinLanguageProfile[] = [
       'account', 'shipping', 'delivery', 'payment', 'statement', 'request',
       'sorry', 'apologize', 'thank', 'thanks', 'confirm', 'confirmation',
       'eligible', 'return', 'customer', 'support', 'team', 'unable', 'status',
+      'access', 'denied', 'authorized', 'invoice', 'invoices', 'user', 'owned',
+      'verified', 'records', 'created', 'issued', 'escalated',
     ]),
     morphology: [
       { pattern: /\b(?:don't|can't|won't|we've|you're|it's|i'm|hasn't|haven't|we'll|you'll)\b/gi, weight: 2.8 },

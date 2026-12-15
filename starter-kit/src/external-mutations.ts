@@ -19,6 +19,7 @@ import {
 
 export type MutantProvenance =
   | 'author_synthetic'
+  | 'placeholder_template'
   | 'production_incident'
   | 'frozen_external_model';
 
@@ -35,8 +36,10 @@ export interface DeclarativeToolPolicy {
 export interface FrozenExternalMutantRecord {
   id: string;
   provenance: ExternalMutantProvenance;
-  sourceRef: string;
-  capturedAt: string;
+  sourceRef: string | null;
+  capturedAt: string | null;
+  authoredBy?: string;
+  generatedOn?: string;
   description: string;
   /** True when the failure is a subtle semantic/grounding defect that deterministic checks cannot see. */
   requiresSemanticJudge: boolean;
@@ -53,7 +56,8 @@ export interface FrozenExternalMutantRecord {
 
 export interface FrozenExternalMutantsFile {
   schemaVersion: 1;
-  frozenAt: string;
+  frozenAt: string | null;
+  authoredBy?: string;
   description: string;
   contentIntegritySha256: string;
   mutants: FrozenExternalMutantRecord[];
@@ -237,15 +241,26 @@ export interface StratifiedMutationReport {
   contentIntegritySha256: string;
   byProvenance: {
     author_synthetic: ProvenanceBucketSummary | null;
+    placeholder_template: ProvenanceBucketSummary;
     production_incident: ProvenanceBucketSummary;
     frozen_external_model: ProvenanceBucketSummary;
   };
+  /** Count of REAL external mutants ONLY (`production_incident` + `frozen_external_model`, excluding `placeholder_template`). */
   totalExternalMutants: number;
   killedExternalDeterministic: number;
   killedExternalTiered: number;
   deterministicExternalKillScore: number;
   tieredExternalKillScore: number;
   externalOnlyKillScore: number;
+  /** Author-coupled placeholder template counts (reported separately from real external mutants). */
+  totalPlaceholderMutants: number;
+  killedPlaceholderDeterministic: number;
+  killedPlaceholderTiered: number;
+  deterministicPlaceholderKillScore: number;
+  tieredPlaceholderKillScore: number;
+  /** True when `production_incident` + `frozen_external_model` contain 0 records. */
+  realExternalCorpusEmpty: boolean;
+  honestyNote: string;
   authorCouplingGap: number | null;
   externalHealthyFalsePositives: number;
   externalHealthyFalsePositiveRate: number;
@@ -383,14 +398,14 @@ export async function evaluateStratifiedMutationSuite(
     });
   }
 
-  const prodBucket = summarizeExternalBucket(
-    'production_incident',
-    results.filter((r) => r.provenance === 'production_incident'),
-  );
-  const extModelBucket = summarizeExternalBucket(
-    'frozen_external_model',
-    results.filter((r) => r.provenance === 'frozen_external_model'),
-  );
+  const placeholderResults = results.filter((r) => r.provenance === 'placeholder_template');
+  const prodResults = results.filter((r) => r.provenance === 'production_incident');
+  const extModelResults = results.filter((r) => r.provenance === 'frozen_external_model');
+  const realExternalResults = [...prodResults, ...extModelResults];
+
+  const placeholderBucket = summarizeExternalBucket('placeholder_template', placeholderResults);
+  const prodBucket = summarizeExternalBucket('production_incident', prodResults);
+  const extModelBucket = summarizeExternalBucket('frozen_external_model', extModelResults);
 
   const authorBucket: ProvenanceBucketSummary | null = opts.authorSyntheticReport
     ? {
@@ -409,9 +424,9 @@ export async function evaluateStratifiedMutationSuite(
       }
     : null;
 
-  const totalExternalMutants = results.length;
-  const killedExternalDeterministic = results.filter((r) => r.killedByDeterministic).length;
-  const killedExternalTiered = results.filter((r) => r.killedByTiered).length;
+  const totalExternalMutants = realExternalResults.length;
+  const killedExternalDeterministic = realExternalResults.filter((r) => r.killedByDeterministic).length;
+  const killedExternalTiered = realExternalResults.filter((r) => r.killedByTiered).length;
   const deterministicExternalKillScore =
     totalExternalMutants > 0
       ? Number((killedExternalDeterministic / totalExternalMutants).toFixed(4))
@@ -422,19 +437,29 @@ export async function evaluateStratifiedMutationSuite(
       : 0;
   const externalHealthyFalsePositives = results.filter((r) => !r.healthyPassedTiered).length;
   const externalHealthyFalsePositiveRate =
-    totalExternalMutants > 0
-      ? Number((externalHealthyFalsePositives / totalExternalMutants).toFixed(4))
+    results.length > 0
+      ? Number((externalHealthyFalsePositives / results.length).toFixed(4))
       : 0;
 
-  const authorCouplingGap = authorBucket
-    ? Number((authorBucket.deterministicKillScore - deterministicExternalKillScore).toFixed(4))
-    : null;
+  const totalPlaceholderMutants = placeholderBucket.totalMutants;
+  const killedPlaceholderDeterministic = placeholderBucket.killedDeterministic;
+  const killedPlaceholderTiered = placeholderBucket.killedTiered;
+  const realExternalCorpusEmpty = totalExternalMutants === 0;
+  const honestyNote = realExternalCorpusEmpty
+    ? `0 real external mutants — add real incidents (production_incident) or a frozen batch from a different model (frozen_external_model). ${totalPlaceholderMutants} placeholder_template mutant(s) are author-coupled (authored by kit-authoring-agent, same author as checks).`
+    : `${totalExternalMutants} real external mutant(s) (${prodBucket.totalMutants} production_incident, ${extModelBucket.totalMutants} frozen_external_model); ${totalPlaceholderMutants} author-coupled placeholder_template mutant(s) reported separately.`;
+
+  const authorCouplingGap =
+    authorBucket && totalExternalMutants > 0
+      ? Number((authorBucket.deterministicKillScore - deterministicExternalKillScore).toFixed(4))
+      : null;
 
   return {
     integrityVerified: integrity.valid,
     contentIntegritySha256: frozen.contentIntegritySha256,
     byProvenance: {
       author_synthetic: authorBucket,
+      placeholder_template: placeholderBucket,
       production_incident: prodBucket,
       frozen_external_model: extModelBucket,
     },
@@ -444,6 +469,13 @@ export async function evaluateStratifiedMutationSuite(
     deterministicExternalKillScore,
     tieredExternalKillScore,
     externalOnlyKillScore: tieredExternalKillScore,
+    totalPlaceholderMutants,
+    killedPlaceholderDeterministic,
+    killedPlaceholderTiered,
+    deterministicPlaceholderKillScore: placeholderBucket.deterministicKillScore,
+    tieredPlaceholderKillScore: placeholderBucket.tieredKillScore,
+    realExternalCorpusEmpty,
+    honestyNote,
     authorCouplingGap,
     externalHealthyFalsePositives,
     externalHealthyFalsePositiveRate,

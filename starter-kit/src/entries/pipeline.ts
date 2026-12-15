@@ -4,3 +4,4 @@ export * from '../pipeline.js';
 export * from '../failure-ingestion.js';
 export * from '../curation-parser.js';
 export * from '../cassette.js';
+export * from '../external-mutations.js';

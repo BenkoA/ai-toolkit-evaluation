@@ -7,9 +7,12 @@ export {
   evaluateTestCase,
   evaluateTestCaseAsync,
   extractFinalOutputText,
+  extractTurnOutputTexts,
   type EvalContext,
   type RubricEvalVerdict,
   type RubricOutputAssertion,
 } from '../harness.js';
 export type { TraceAssertion, OutputAssertion, StateExpectation } from '../schemas.js';
 export * from '../assertions.js';
+export * from '../language-detect.js';
+export * from '../tiered-grader.js';

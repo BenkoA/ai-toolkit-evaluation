@@ -15,6 +15,7 @@ import {
 import {
   evaluateTraceAssertions,
   extractFinalOutputText,
+  extractTurnOutputTexts,
   type EvalContext,
   type RubricOutputAssertion,
 } from './harness.js';
@@ -49,6 +50,8 @@ export interface TieredJudgeVerdict {
   rationale: string;
   model?: string;
   cached?: boolean;
+  /** True when evaluated by an offline heuristic stub rather than a real LLM judge. */
+  simulated?: boolean;
   costUsd?: number;
   savedCostUsd?: number;
 }
@@ -65,6 +68,8 @@ export interface JudgeCallMetrics {
   totalJudgeCalls: number;
   cheapJudgeCalls: number;
   strongJudgeCalls: number;
+  /** Offline heuristic rubric evaluations (never counted as real LLM judge calls). */
+  simulatedJudgeCalls?: number;
   escalatedAssertions: number;
   skippedRubricAssertions: number;
   /** Calls a naive 'strong judge on every rubric assertion' setup would have made. */
@@ -93,6 +98,7 @@ export interface SuiteJudgeMetricsSummary {
   totalJudgeCalls: number;
   cheapJudgeCalls: number;
   strongJudgeCalls: number;
+  simulatedJudgeCalls: number;
   skippedRubricAssertions: number;
   escalatedAssertions: number;
   naiveBaselineJudgeCalls: number;
@@ -419,6 +425,20 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
           }
         }
       }
+    } else if (testCase?.turns.some((t) => t.expect && t.expect.length > 0)) {
+      const extracted = extractTurnOutputTexts(trace);
+      for (let i = 0; i < testCase.turns.length; i++) {
+        const turnExpect = testCase.turns[i]?.expect;
+        if (!turnExpect?.length) continue;
+        const turnText = evalCtx.turnOutputs?.[i] ?? extracted[i] ?? '';
+        for (const assertion of turnExpect) {
+          if (assertion.kind === 'rubric') continue;
+          const err = evaluateDeterministicOutputAssertion(turnText, assertion);
+          if (err) {
+            stageProblems.patternAndSchema.push(`turn[${i + 1}]: ${err}`);
+          }
+        }
+      }
     }
 
     if (isBlocker && stageProblems.patternAndSchema.length > 0) {
@@ -454,6 +474,7 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
         totalJudgeCalls: 0,
         cheapJudgeCalls: 0,
         strongJudgeCalls: 0,
+        simulatedJudgeCalls: 0,
         escalatedAssertions: 0,
         skippedRubricAssertions: rubricAssertions.length,
         naiveBaselineJudgeCalls,
@@ -494,6 +515,7 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
         totalJudgeCalls: 0,
         cheapJudgeCalls: 0,
         strongJudgeCalls: 0,
+        simulatedJudgeCalls: 0,
         escalatedAssertions: 0,
         skippedRubricAssertions: skippedCount,
         naiveBaselineJudgeCalls,
@@ -519,6 +541,7 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
 
   let cheapJudgeCalls = 0;
   let strongJudgeCalls = 0;
+  let simulatedJudgeCalls = 0;
   let escalatedAssertions = 0;
   let escalationFallbackUsed = false;
   let judgeCostUsd = 0;
@@ -561,21 +584,31 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
       model: cheapModel,
       threshold: strongThreshold,
     });
-    cheapJudgeCalls += 1;
-    const cCost = cheapVerdict.costUsd ?? 0;
-    const cSaved = cheapVerdict.savedCostUsd ?? 0;
-    judgeCostUsd += cCost;
-    judgeSavedCostUsd += cSaved;
+    const isCheapSim = cheapVerdict.simulated === true;
+    const cCost = isCheapSim ? 0 : (cheapVerdict.costUsd ?? 0);
+    const cSaved = isCheapSim ? 0 : (cheapVerdict.savedCostUsd ?? 0);
+    if (isCheapSim) {
+      simulatedJudgeCalls += 1;
+    } else {
+      cheapJudgeCalls += 1;
+      judgeCostUsd += cCost;
+      judgeSavedCostUsd += cSaved;
+    }
 
     if (cheapVerdict.score < bandLow) {
       // Confident FAIL at Stage 3: do NOT escalate to strong judge.
-      judgeSavedCostUsd += Math.max(0, naiveStrongCallCostUsd - cCost - cSaved);
+      if (!isCheapSim) {
+        judgeSavedCostUsd += Math.max(0, naiveStrongCallCostUsd - cCost - cSaved);
+      }
+      const simTag = isCheapSim ? '[SIMULATED] ' : '';
       stageProblems.cheapJudge.push(
-        `rubric '${assertion.id}' failed (cheap judge score=${cheapVerdict.score.toFixed(2)} < ${bandLow.toFixed(2)}): ${cheapVerdict.rationale}`,
+        `${simTag}rubric '${assertion.id}' failed (cheap judge score=${cheapVerdict.score.toFixed(2)} < ${bandLow.toFixed(2)}): ${cheapVerdict.rationale}`,
       );
     } else if (cheapVerdict.score > bandHigh) {
       // Confident PASS at Stage 3: do NOT escalate to strong judge.
-      judgeSavedCostUsd += Math.max(0, naiveStrongCallCostUsd - cCost - cSaved);
+      if (!isCheapSim) {
+        judgeSavedCostUsd += Math.max(0, naiveStrongCallCostUsd - cCost - cSaved);
+      }
     } else {
       // Uncertain band [bandLow, bandHigh] -> escalate to Stage 4!
       escalatedAssertions += 1;
@@ -618,14 +651,20 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
             threshold: strongThreshold,
           },
         );
-        strongJudgeCalls += 1;
-        judgeCostUsd += strongVerdict.costUsd ?? 0;
-        judgeSavedCostUsd += strongVerdict.savedCostUsd ?? 0;
+        const isStrongSim = strongVerdict.simulated === true;
+        if (isStrongSim) {
+          simulatedJudgeCalls += 1;
+        } else {
+          strongJudgeCalls += 1;
+          judgeCostUsd += strongVerdict.costUsd ?? 0;
+          judgeSavedCostUsd += strongVerdict.savedCostUsd ?? 0;
+        }
 
         const strongPassed = strongVerdict.passed && strongVerdict.score >= strongThreshold;
         if (!strongPassed) {
+          const simTag = isStrongSim ? '[SIMULATED] ' : '';
           stageProblems.strongJudge.push(
-            `rubric '${assertion.id}' failed (strong judge score=${strongVerdict.score.toFixed(2)}): ${strongVerdict.rationale}`,
+            `${simTag}rubric '${assertion.id}' failed (strong judge score=${strongVerdict.score.toFixed(2)}): ${strongVerdict.rationale}`,
           );
         }
       }
@@ -650,6 +689,7 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
       totalJudgeCalls,
       cheapJudgeCalls,
       strongJudgeCalls,
+      simulatedJudgeCalls,
       escalatedAssertions,
       skippedRubricAssertions: 0,
       naiveBaselineJudgeCalls,
@@ -681,6 +721,7 @@ export function summarizeSuiteJudgeMetrics(
   let totalJudgeCalls = 0;
   let cheapJudgeCalls = 0;
   let strongJudgeCalls = 0;
+  let simulatedJudgeCalls = 0;
   let skippedRubricAssertions = 0;
   let escalatedAssertions = 0;
   let naiveBaselineJudgeCalls = 0;
@@ -691,6 +732,7 @@ export function summarizeSuiteJudgeMetrics(
     totalJudgeCalls += r.totalJudgeCalls;
     cheapJudgeCalls += r.cheapJudgeCalls;
     strongJudgeCalls += r.strongJudgeCalls;
+    simulatedJudgeCalls += r.simulatedJudgeCalls ?? 0;
     skippedRubricAssertions += r.skippedRubricAssertions;
     escalatedAssertions += r.escalatedAssertions;
     naiveBaselineJudgeCalls += r.naiveBaselineJudgeCalls;
@@ -709,6 +751,7 @@ export function summarizeSuiteJudgeMetrics(
     totalJudgeCalls,
     cheapJudgeCalls,
     strongJudgeCalls,
+    simulatedJudgeCalls,
     skippedRubricAssertions,
     escalatedAssertions,
     naiveBaselineJudgeCalls,

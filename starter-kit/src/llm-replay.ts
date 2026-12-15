@@ -99,11 +99,21 @@ export const DEFAULT_MODEL_PRICING: Record<string, ModelPricing> = {
   'claude-haiku-4-5': { inputPerMillionUsd: 0.8, outputPerMillionUsd: 4.0, cachedInputPerMillionUsd: 0.08 },
   'claude-3-5-sonnet': { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0, cachedInputPerMillionUsd: 0.3 },
   'claude-3-5-haiku': { inputPerMillionUsd: 0.8, outputPerMillionUsd: 4.0, cachedInputPerMillionUsd: 0.08 },
+  // PLACEHOLDER pricing — replace with published rates
   'gemini-4-carbon': { inputPerMillionUsd: 1.5, outputPerMillionUsd: 8.0, cachedInputPerMillionUsd: 0.375 },
   'gemini-2.5-pro': { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0, cachedInputPerMillionUsd: 0.31 },
   'gemini-2.5-flash': { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6, cachedInputPerMillionUsd: 0.0375 },
   'gemini-2.5-flash-lite': { inputPerMillionUsd: 0.075, outputPerMillionUsd: 0.3, cachedInputPerMillionUsd: 0.01875 },
 };
+
+/** Model IDs in `DEFAULT_MODEL_PRICING` whose rates are unpublished placeholders. */
+export const PLACEHOLDER_PRICING_MODELS: ReadonlySet<string> = new Set(['gemini-4-carbon']);
+
+/** Returns true when `model` uses unpublished placeholder pricing in `DEFAULT_MODEL_PRICING`. */
+export function isPlaceholderPricingModel(model: string): boolean {
+  const normalized = normalizeModelId(model);
+  return PLACEHOLDER_PRICING_MODELS.has(normalized);
+}
 
 const FALLBACK_PRICING: ModelPricing = {
   inputPerMillionUsd: 1.0,

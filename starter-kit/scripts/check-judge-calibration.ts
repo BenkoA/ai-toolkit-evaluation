@@ -1,52 +1,152 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CachedRubricJudge,
-  calibrateJudge,
+  JUDGE_PROMPT_VERSION,
+  buildJudgeCalibrationManifest,
+  calibrateJudgeWithDualQa,
+  computeJudgeCalibrationSpecHash,
+  computeQaLabelsHash,
   createFetchJudgeTransport,
-  type JudgeCalibrationExample,
+  needsJudgeRecalibration,
+  renderQaLabellingHtml,
+  type JudgeCalibrationManifest,
+  type QaAnnotatorLabelFile,
+  type QaLabellingQueueFile,
 } from 'production-agent-testing-kit/judge';
+import { prepareQaLabellingQueue } from './prepare-qa-labelling.ts';
 
 export async function runJudgeCalibrationCli(argv: string[], cwd = process.cwd()): Promise<number> {
   const isLive = argv.includes('--live');
+  const requireHumanLabels = argv.includes('--require-human-labels');
+  const minHumanKappaArg = argv.find((a) => a.startsWith('--min-human-kappa='));
+  const minHumanKappa = minHumanKappaArg ? Number(minHumanKappaArg.split('=')[1]) : 0.6;
   const minKappaArg = argv.find((a) => a.startsWith('--min-kappa='));
   const minKappa = minKappaArg ? Number(minKappaArg.split('=')[1]) : 0.6;
   const providerArg = argv.find((a) => a.startsWith('--provider='));
-  const provider = (providerArg ? providerArg.split('=')[1] : 'openai') as 'openai' | 'anthropic' | 'gemini';
+  const provider = (providerArg ? providerArg.split('=')[1] : 'gemini') as
+    | 'openai'
+    | 'anthropic'
+    | 'gemini';
   const modelArg = argv.find((a) => a.startsWith('--model='));
-  const model = modelArg ? modelArg.split('=')[1] : 'gpt-4.1-mini';
+  // Independent of 'Gemini 4 Carbon' agent under test
+  const model = modelArg ? modelArg.split('=')[1]! : 'gemini-2.5-flash';
 
-  const datasetPath = resolve(cwd, 'cassettes/judge_calibration.dataset.json');
-  const cassettePath = resolve(cwd, 'cassettes/judge_calibration.cassette.json');
-  const examples = JSON.parse(readFileSync(datasetPath, 'utf8')) as JudgeCalibrationExample[];
+  const queueArg = argv.find((a) => a.startsWith('--queue='));
+  const qa1Arg = argv.find((a) => a.startsWith('--qa1='));
+  const qa2Arg = argv.find((a) => a.startsWith('--qa2='));
+  const manifestArg = argv.find((a) => a.startsWith('--manifest='));
+  const cassetteArg = argv.find((a) => a.startsWith('--cassette='));
+
+  const queuePath = resolve(
+    cwd,
+    queueArg ? queueArg.slice('--queue='.length) : 'cassettes/qa_labelling_queue.json',
+  );
+  const htmlPath = resolve(cwd, 'reports/qa-labelling.html');
+  const qa1Path = resolve(
+    cwd,
+    qa1Arg ? qa1Arg.slice('--qa1='.length) : 'cassettes/qa_labels_qa1.json',
+  );
+  const qa2Path = resolve(
+    cwd,
+    qa2Arg ? qa2Arg.slice('--qa2='.length) : 'cassettes/qa_labels_qa2.json',
+  );
+  const manifestPath = resolve(
+    cwd,
+    manifestArg
+      ? manifestArg.slice('--manifest='.length)
+      : 'cassettes/judge_calibration.manifest.json',
+  );
+  const cassettePath = resolve(
+    cwd,
+    cassetteArg
+      ? cassetteArg.slice('--cassette='.length)
+      : 'cassettes/judge_calibration_live.cassette.json',
+  );
+
+  let queue: QaLabellingQueueFile;
+  if (!existsSync(queuePath)) {
+    const prepared = await prepareQaLabellingQueue({
+      cwd,
+      queueOutPath: queuePath,
+      htmlOutPath: htmlPath,
+    });
+    queue = prepared.queue;
+  } else {
+    queue = JSON.parse(readFileSync(queuePath, 'utf8')) as QaLabellingQueueFile;
+    if (!existsSync(htmlPath)) {
+      mkdirSync(dirname(htmlPath), { recursive: true });
+      writeFileSync(htmlPath, renderQaLabellingHtml(queue), 'utf8');
+    }
+  }
+
+  const foundQaFiles = [qa1Path, qa2Path].filter((p) => existsSync(p));
+  const relHtml = relative(cwd, htmlPath) || 'reports/qa-labelling.html';
+  const relQa1 = relative(cwd, qa1Path) || 'cassettes/qa_labels_qa1.json';
+  const relQa2 = relative(cwd, qa2Path) || 'cassettes/qa_labels_qa2.json';
+
+  if (foundQaFiles.length < 2) {
+    console.log(
+      `[Judge Calibration] STATUS: PENDING_HUMAN_LABELS (found ${foundQaFiles.length}/2 QA label files). Synthetic calibration dataset removed. ${queue.items.length} recorded outputs ready for 2 QAs in ${relHtml} -> export to ${relQa1} and ${relQa2}.`,
+    );
+    return requireHumanLabels ? 1 : 0;
+  }
+
+  const qa1 = JSON.parse(readFileSync(qa1Path, 'utf8')) as QaAnnotatorLabelFile;
+  const qa2 = JSON.parse(readFileSync(qa2Path, 'utf8')) as QaAnnotatorLabelFile;
+
+  const previousManifest: JudgeCalibrationManifest | null = existsSync(manifestPath)
+    ? (JSON.parse(readFileSync(manifestPath, 'utf8')) as JudgeCalibrationManifest)
+    : null;
+
+  const labelsHash = computeQaLabelsHash(qa1, qa2);
+  const currentSpecHash = computeJudgeCalibrationSpecHash({
+    judgeModel: model,
+    promptVersion: JUDGE_PROMPT_VERSION,
+    labelsHash,
+  });
+  const willRecalibrate = needsJudgeRecalibration(previousManifest, currentSpecHash);
 
   const judge = new CachedRubricJudge({
     model,
     cachePath: cassettePath,
-    strictReplay: !isLive,
+    strictReplay: !isLive && willRecalibrate,
     autoSave: isLive,
     transport: isLive ? createFetchJudgeTransport({ provider, model }) : undefined,
   });
 
-  const report = await calibrateJudge(examples, judge, { minKappa, model });
-  const { tp, tn, fp, fn } = report.confusionMatrix;
+  const report = await calibrateJudgeWithDualQa(queue, qa1, qa2, judge, {
+    minHumanKappa,
+    targetJudgeKappa: minKappa,
+    model,
+    previousManifest,
+  });
+
+  const ceilingPct =
+    report.ceilingAttainmentRatio !== null
+      ? `${(report.ceilingAttainmentRatio * 100).toFixed(1)}% of Human Ceiling`
+      : 'N/A (human ceiling <= 0)';
+
+  const summaryLine = `Human-Human Ceiling κ = ${report.humanInterAnnotatorKappa.toFixed(3)} (95% CI [${report.humanKappaCi95.low.toFixed(3)}, ${report.humanKappaCi95.high.toFixed(3)}], min ${report.minHumanKappa.toFixed(2)}) | Judge Consensus κ = ${report.judgeConsensusKappa.toFixed(3)} (${ceilingPct}, target >= ${report.effectiveTargetKappa.toFixed(3)}) | Paired=${report.pairedCount}, Consensus=${report.consensusCount} | Recalibrated=${report.recalibrated} (Live $${report.costSummary.liveCostUsd.toFixed(4)}, Cached=${report.costSummary.cachedCount})`;
 
   if (!report.passed) {
-    console.error(
-      `[check:judge] BLOCKED: Rubric judge Cohen's kappa ${report.kappa.toFixed(3)} < ${report.minKappa.toFixed(2)} across ${report.totalExamples} human-labeled examples (agreement ${(report.agreementRate * 100).toFixed(1)}%, TP=${tp} TN=${tn} FP=${fp} FN=${fn}).`,
-    );
-    for (const d of report.disagreements) {
+    console.error(`[Judge Calibration] BLOCKED: ${summaryLine}`);
+    for (const d of report.disagreements.slice(0, 10)) {
       console.error(
-        `  - ${d.id}: human=${d.humanLabel ? 'PASS' : 'FAIL'} vs judge=${d.judgeLabel ? 'PASS' : 'FAIL'} (${d.judgeRationale ?? 'no rationale'})`,
+        `  - ${d.id} (${d.caseId}): consensus=${d.consensusLabel ? 'PASS' : 'FAIL'} vs judge=${d.judgeLabel ? 'PASS' : 'FAIL'} (${d.judgeRationale ?? 'no rationale'})`,
       );
     }
     return 1;
   }
 
-  console.log(
-    `[check:judge] PASS: Cohen's kappa = ${report.kappa.toFixed(3)} (>= ${report.minKappa.toFixed(2)}) across ${report.totalExamples} human-labeled examples | Agreement ${(report.agreementRate * 100).toFixed(1)}% (TP=${tp}, TN=${tn}, FP=${fp}, FN=${fn}) | Live $${report.costSummary.liveCostUsd.toFixed(4)} / Saved $${report.costSummary.savedCostUsd.toFixed(4)} (${report.costSummary.cachedCount} cached).`,
-  );
+  if (report.recalibrated || !existsSync(manifestPath)) {
+    mkdirSync(dirname(manifestPath), { recursive: true });
+    const manifest = buildJudgeCalibrationManifest(report, { judgeModel: model });
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  }
+
+  console.log(`[Judge Calibration] PASS: ${summaryLine}`);
   return 0;
 }
 

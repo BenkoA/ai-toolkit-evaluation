@@ -18,6 +18,11 @@ export * from './report.js';
 export * from './mutations.js';
 export * from './llm-replay.js';
 export * from './judge.js';
+export * from './agent-under-test.js';
+export * from './language-detect.js';
+export * from './tiered-grader.js';
+export * from './history-and-budgeting.js';
+export * from './external-mutations.js';
 
 // Namespace exports for schemas and harness + direct root exports with clear aliases
 // for the 4 type names that overlap with v1 (FinishReason, ToolCallEvent, ModelTurnEvent, RecorderOptions).
@@ -75,6 +80,7 @@ export {
   evaluateTestCase,
   evaluateTestCaseAsync,
   extractFinalOutputText,
+  extractTurnOutputTexts,
   type RecorderOptions as TraceRecorderOptions,
   type WrapOptions,
   type EvalContext,

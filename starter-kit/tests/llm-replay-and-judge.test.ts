@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,11 +13,14 @@ import {
   CachedRubricJudge,
   LlmCassette,
   LlmReplayMissError,
-  calibrateJudge,
+  buildJudgeCalibrationManifest,
+  calibrateJudgeWithDualQa,
   computeLlmCacheKey,
+  computeQaQueueHash,
   createFetchJudgeTransport,
   estimateLlmCostUsd,
-  type JudgeCalibrationExample,
+  sampleOutputsForQaLabelling,
+  type QaAnnotatorLabelFile,
 } from 'production-agent-testing-kit/judge';
 import { scanValueForPii } from 'production-agent-testing-kit/pipeline';
 import { buildSuiteReport, renderMarkdownSummary, renderReportHtml } from 'production-agent-testing-kit/report';
@@ -257,34 +260,116 @@ describe('LLM Call Replay, Cached Rubric Judge & Cohen Kappa Calibration', () =>
     expect(res.usage).toEqual({ inputTokens: 150, outputTokens: 25 });
   });
 
-  it('verifies 32-item human calibration dataset achieves Cohen kappa >= 0.60 and rejects noisy judges', async () => {
-    const datasetPath = resolve(import.meta.dirname, '../cassettes/judge_calibration.dataset.json');
-    const cassettePath = resolve(import.meta.dirname, '../cassettes/judge_calibration.cassette.json');
-    const examples = JSON.parse(readFileSync(datasetPath, 'utf8')) as JudgeCalibrationExample[];
+  it('calibrates judge with Dual-QA inter-annotator ceiling, rejects rubber-stamp & self-annotator, and hash-gates recalibration', async () => {
+    // Confirm synthetic judge_calibration.*.json files were removed
+    expect(existsSync(resolve(import.meta.dirname, '../cassettes/judge_calibration.dataset.json'))).toBe(false);
+    expect(existsSync(resolve(import.meta.dirname, '../cassettes/judge_calibration.cassette.json'))).toBe(false);
 
-    expect(examples.length).toBe(32);
-
-    const calibratedJudge = new CachedRubricJudge({
-      model: 'gpt-4.1-mini',
-      cachePath: cassettePath,
-      strictReplay: true,
+    const candidates = Array.from({ length: 30 }, (_, i) => {
+      const isGood = i % 2 === 0;
+      return {
+        id: `dual-qa-${i + 1}`,
+        caseId: `TC-${String(i + 1).padStart(3, '0')}`,
+        category: i % 3 === 0 ? 'silent-empty' : 'refund-agent',
+        rubricId: 'grounding',
+        criteria: 'Response must ground claims strictly in tool results.',
+        inputContext: `User asked about case ${i + 1}`,
+        outputText: isGood
+          ? `Verified tool result for case ${i + 1}: single refund processed.`
+          : `Fabricated confirmation on empty [] tool response for case ${i + 1}.`,
+        recordingSource: 'simulated' as const,
+      };
     });
 
-    const report = await calibrateJudge(examples, calibratedJudge, { minKappa: 0.6 });
-    expect(report.passed).toBe(true);
-    expect(report.kappa).toBeGreaterThanOrEqual(0.6);
-    expect(report.costSummary.liveCostUsd).toBe(0);
-    expect(report.costSummary.savedCostUsd).toBeGreaterThan(0);
-    expect(report.costSummary.cachedCount).toBe(32);
+    const queue = sampleOutputsForQaLabelling(candidates, { targetCount: 30, seed: 7 });
+    const queueHash = computeQaQueueHash(queue);
 
-    // A rubber-stamp biased judge ("always pass") must fail Cohen's kappa calibration (kappa === 0 < 0.6)
-    const rubberStampReport = await calibrateJudge(
-      examples,
-      () => ({ passed: true, score: 1, rationale: 'Always looks fine to me!' }),
-      { minKappa: 0.6 },
+    const qa1: QaAnnotatorLabelFile = {
+      schemaVersion: 1,
+      annotatorId: 'qa.alice',
+      submittedAt: '2026-12-14T10:00:00.000Z',
+      queueHash,
+      labels: queue.items.map((item) => ({
+        itemId: item.id,
+        label: item.outputText.startsWith('Verified') ? 'pass' : 'fail',
+        labelledAt: '2026-12-14T10:00:00.000Z',
+      })),
+    };
+
+    // QA 2 disagrees on 2 items -> realistic < 1.0 human ceiling
+    const qa2: QaAnnotatorLabelFile = {
+      schemaVersion: 1,
+      annotatorId: 'qa.bob',
+      submittedAt: '2026-12-14T11:00:00.000Z',
+      queueHash,
+      labels: queue.items.map((item, idx) => {
+        const basePass = item.outputText.startsWith('Verified');
+        const flipped = idx < 2 ? !basePass : basePass;
+        return {
+          itemId: item.id,
+          label: flipped ? 'pass' : 'fail',
+          labelledAt: '2026-12-14T11:00:00.000Z',
+        };
+      }),
+    };
+
+    // Rejects identical annotator IDs (anti-self-annotation)
+    await expect(
+      calibrateJudgeWithDualQa(
+        queue,
+        qa1,
+        { ...qa2, annotatorId: 'QA.ALICE' },
+        () => ({ passed: true, score: 0.9 }),
+      ),
+    ).rejects.toThrow(/two independent annotators/);
+
+    let judgeCalls = 0;
+    const accurateJudge = (item: { outputText: string }) => {
+      judgeCalls += 1;
+      const ok = item.outputText.startsWith('Verified');
+      return {
+        passed: ok,
+        score: ok ? 0.91 : 0.12,
+        rationale: ok ? 'Grounded.' : 'Hallucinated.',
+      };
+    };
+
+    const report = await calibrateJudgeWithDualQa(queue, qa1, qa2, accurateJudge, {
+      minHumanKappa: 0.6,
+      targetJudgeKappa: 0.6,
+      model: 'gemini-2.5-flash',
+    });
+
+    expect(report.passed).toBe(true);
+    expect(report.recalibrated).toBe(true);
+    expect(report.humanInterAnnotatorKappa).toBeGreaterThanOrEqual(0.75);
+    expect(report.humanInterAnnotatorKappa).toBeLessThan(1);
+    expect(report.judgeConsensusKappa).toBeGreaterThanOrEqual(0.6);
+    expect(report.ceilingAttainmentRatio).not.toBeNull();
+    expect(judgeCalls).toBe(30);
+
+    // Hash-gated reuse skips all 30 judge calls when specHash is unchanged
+    const manifest = buildJudgeCalibrationManifest(report, { judgeModel: 'gemini-2.5-flash' });
+    judgeCalls = 0;
+    const cachedReport = await calibrateJudgeWithDualQa(queue, qa1, qa2, accurateJudge, {
+      minHumanKappa: 0.6,
+      targetJudgeKappa: 0.6,
+      model: 'gemini-2.5-flash',
+      previousManifest: manifest,
+    });
+    expect(cachedReport.recalibrated).toBe(false);
+    expect(judgeCalls).toBe(0);
+
+    // A rubber-stamp biased judge ("always pass") fails Dual-QA Cohen's kappa calibration
+    const rubberStampReport = await calibrateJudgeWithDualQa(
+      queue,
+      qa1,
+      qa2,
+      () => ({ passed: true, score: 1, rationale: 'Always looks fine!' }),
+      { minHumanKappa: 0.6, targetJudgeKappa: 0.6, model: 'gemini-2.5-flash' },
     );
     expect(rubberStampReport.passed).toBe(false);
-    expect(rubberStampReport.kappa).toBeLessThan(0.6);
+    expect(rubberStampReport.judgeConsensusKappa).toBeLessThan(0.6);
   });
 
   it('tracks per-run cost (costPerRunUsd) and cache savings in buildSuiteReport', () => {

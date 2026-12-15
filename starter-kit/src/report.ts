@@ -9,12 +9,21 @@ import {
   type CI,
   type CompareOptions,
   type Comparison,
+  type ProviderDriftReport,
   type TaskRuns,
   type Triage,
 } from './compare.js';
+import type { StratifiedMutationReport } from './external-mutations.js';
 import type { BudgetReport, LimitName } from './guardrails.js';
-import { summarizeTrace, type Priority, type Trace } from './schemas.js';
+import { isPlaceholderPricingModel } from './llm-replay.js';
+import { assignSplit, overfitSignal } from './pipeline.js';
+import { summarizeTrace, type Priority, type Split, type Trace } from './schemas.js';
 import { mean, wilson, type Interval } from './stats.js';
+import {
+  summarizeSuiteJudgeMetrics,
+  type JudgeCallMetrics,
+  type SuiteJudgeMetricsSummary,
+} from './tiered-grader.js';
 
 export type TriageLabel = 'consistent_pass' | 'flaky' | 'consistent_fail';
 
@@ -42,6 +51,10 @@ export interface EvalRunSample {
   error?: string;
   trace?: Trace;
   budgetReport?: BudgetReport;
+  simulated?: boolean;
+  replayed?: boolean;
+  deterministicReplay?: boolean;
+  judgeMetrics?: JudgeCallMetrics;
 }
 
 export interface EvalCaseInput {
@@ -50,6 +63,10 @@ export interface EvalCaseInput {
   /** Defaults to "standard". Any failed run on a "blocker" case forces a BLOCK verdict. */
   priority?: Priority;
   category?: string;
+  /** Deterministic dev vs held-out split (defaults to `assignSplit(id)`). */
+  split?: Split;
+  /** Granular component tags (`model:*`, `prompt:*`, `tool:*`, `category:*`). */
+  tags?: string[];
   /** Rich per-run samples (preferred when traces, latency, or token metrics are available). */
   runs?: EvalRunSample[];
   /** Shorthand boolean run outcomes when rich per-run samples are omitted. */
@@ -65,6 +82,8 @@ export interface EvalCaseReport {
   title: string;
   priority: Priority;
   category: string;
+  split: Split;
+  tags: string[];
   outcomes: boolean[];
   passes: number;
   total: number;
@@ -73,6 +92,12 @@ export interface EvalCaseReport {
   triage: Triage;
   triageLabel: TriageLabel;
   stoppedEarly: boolean;
+  simulatedRuns: number;
+  realRuns: number;
+  isSimulated: boolean;
+  deterministicReplay: boolean;
+  judgeCalls: number;
+  simulatedJudgeCalls: number;
   tokens: TokenUsageSummary;
   costUsd: number;
   costPerRunUsd: number;
@@ -97,16 +122,59 @@ export interface ReleaseGateSummary {
   reasons: string[];
 }
 
+export type EvidenceMode = 'real' | 'mixed' | 'simulated';
+
+export interface SplitOverfitSummary {
+  devCases: number;
+  heldoutCases: number;
+  devRate: number;
+  heldoutRate: number;
+  devCi95: CI;
+  heldoutCi95: CI;
+  gap: number;
+  overfitDetected: boolean;
+}
+
+export interface SuiteCalibrationSummary {
+  status: 'calibrated' | 'pending_human_labels' | 'failed';
+  annotatorCount: number;
+  itemCount: number;
+  humanCeilingKappa?: number;
+  judgeConsensusKappa?: number;
+  ceilingAttainmentRatio?: number | null;
+  labellingHtmlPath?: string;
+  note: string;
+}
+
+export interface SuiteSelectionSummary {
+  mode: 'full' | 'changed_only';
+  selectedCases: number;
+  skippedUnchangedCases: number;
+  changedComponents: string[];
+}
+
 export interface EvalSuiteReport {
   schemaVersion: 1;
   suiteName: string;
   mode: 'pr' | 'nightly' | 'custom';
   generatedAt: string;
+  evidenceMode: EvidenceMode;
+  placeholderPricingNotice?: string;
   totals: {
     cases: number;
     runs: number;
     passes: number;
     failures: number;
+    simulatedRuns: number;
+    realRuns: number;
+    judgeCalls: number;
+    cheapJudgeCalls: number;
+    strongJudgeCalls: number;
+    simulatedJudgeCalls: number;
+    skippedJudgeCalls: number;
+    judgeCallsPerRun: number;
+    placeholderPricingUsed: boolean;
+    placeholderPricingModels: string[];
     /** Mean of per-case pass rates (each task weighted equally). */
     overallPassRate: number;
     /** Raw pooled run pass rate (`passes / runs`). */
@@ -128,6 +196,12 @@ export interface EvalSuiteReport {
   gate: ReleaseGateSummary;
   cases: EvalCaseReport[];
   baselineComparison?: Comparison;
+  splitSummary?: SplitOverfitSummary;
+  judgeSummary?: SuiteJudgeMetricsSummary;
+  calibrationSummary?: SuiteCalibrationSummary;
+  mutationSummary?: StratifiedMutationReport;
+  selectionSummary?: SuiteSelectionSummary;
+  driftSummary?: ProviderDriftReport;
 }
 
 export interface BuildSuiteReportInput {
@@ -143,6 +217,8 @@ export interface BuildSuiteReportInput {
   includeExploratoryInGate?: boolean;
   /** Block release when any RunBudget trip occurred. Default true. */
   blockOnBudgetTrip?: boolean;
+  /** Block release when `splitSummary.overfitDetected` is true. Default false. */
+  blockOnOverfit?: boolean;
   /** Optional baseline TaskRuns for paired A/B regression comparison (`comparePaired`). */
   baseline?: TaskRuns;
   /** Options forwarded to `comparePaired` when `baseline` is supplied. */
@@ -151,6 +227,14 @@ export interface BuildSuiteReportInput {
   blockOnRegression?: boolean;
   /** Bootstrap options forwarded to `releaseGate`. */
   bootstrapOptions?: BootstrapOptions;
+  /** Optional explicit model names to check against `PLACEHOLDER_PRICING_MODELS`. */
+  modelsUsed?: string[];
+  /** Optional pre-aggregated judge metrics summary (auto-computed when `sample.judgeMetrics` is present). */
+  judgeSummary?: SuiteJudgeMetricsSummary;
+  calibrationSummary?: SuiteCalibrationSummary;
+  mutationSummary?: StratifiedMutationReport;
+  selectionSummary?: SuiteSelectionSummary;
+  driftSummary?: ProviderDriftReport;
 }
 
 export interface ReportRenderOptions {
@@ -230,6 +314,11 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
   const seenIds = new Set<string>();
   const allDurations: number[] = [];
   const suiteBudgetTrips: Array<{ caseId: string; limit: LimitName }> = [];
+  const allJudgeMetrics: JudgeCallMetrics[] = [];
+  const placeholderModelsFound = new Set<string>();
+  for (const m of input.modelsUsed ?? []) {
+    if (isPlaceholderPricingModel(m)) placeholderModelsFound.add(m);
+  }
 
   const caseReports: EvalCaseReport[] = input.cases.map((c) => {
     if (seenIds.has(c.id)) {
@@ -246,11 +335,41 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
     let outputTokens = 0;
     let costUsd = 0;
     let cacheSavedUsd = 0;
+    let simulatedRuns = 0;
+    let realRuns = 0;
+    let detReplayCount = 0;
+    let caseJudgeCalls = 0;
+    let caseSimulatedJudgeCalls = 0;
     const caseDurations: number[] = [];
     const caseTrips: LimitName[] = [];
     const reasons = new Set<string>(c.failureReasons ?? []);
 
     for (const sample of samples) {
+      if (sample.simulated) {
+        simulatedRuns += 1;
+      } else {
+        realRuns += 1;
+      }
+      if (sample.deterministicReplay || sample.replayed) {
+        detReplayCount += 1;
+      }
+      if (sample.judgeMetrics) {
+        allJudgeMetrics.push(sample.judgeMetrics);
+        caseJudgeCalls += sample.judgeMetrics.totalJudgeCalls;
+        caseSimulatedJudgeCalls += sample.judgeMetrics.simulatedJudgeCalls ?? 0;
+      }
+      if (sample.trace) {
+        for (const ev of sample.trace.events) {
+          if (ev.type === 'model_turn') {
+            if (isPlaceholderPricingModel(ev.returnedModel)) {
+              placeholderModelsFound.add(ev.returnedModel);
+            } else if (isPlaceholderPricingModel(ev.requestedModel)) {
+              placeholderModelsFound.add(ev.requestedModel);
+            }
+          }
+        }
+      }
+
       const traceSummary = sample.trace ? summarizeTrace(sample.trace) : undefined;
       const traceTokens = sample.trace ? extractTraceTokens(sample.trace) : undefined;
 
@@ -295,12 +414,15 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
     const caseWilson = wilson(passes, total);
     const caseTriage = triage(outcomes);
     const priority: Priority = c.priority ?? 'standard';
+    const split: Split = c.split ?? assignSplit(c.id);
 
     return {
       id: c.id,
       title: c.title ?? c.id,
       priority,
       category: c.category ?? 'general',
+      split,
+      tags: c.tags ? [...c.tags] : [],
       outcomes,
       passes,
       total,
@@ -309,6 +431,12 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
       triage: caseTriage,
       triageLabel: mapTriageLabel(caseTriage.group),
       stoppedEarly: c.stoppedEarly ?? false,
+      simulatedRuns,
+      realRuns,
+      isSimulated: simulatedRuns > 0,
+      deterministicReplay: detReplayCount === total && total > 0,
+      judgeCalls: caseJudgeCalls,
+      simulatedJudgeCalls: caseSimulatedJudgeCalls,
       tokens: {
         input: inputTokens,
         output: outputTokens,
@@ -339,14 +467,56 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
   const totalOutputTokens = caseReports.reduce((sum, c) => sum + c.tokens.output, 0);
   const totalCostUsd = caseReports.reduce((sum, c) => sum + c.costUsd, 0);
   const totalCacheSavedUsd = caseReports.reduce((sum, c) => sum + c.cacheSavedUsd, 0);
+  const totalSimulatedRuns = caseReports.reduce((sum, c) => sum + c.simulatedRuns, 0);
+  const totalRealRuns = caseReports.reduce((sum, c) => sum + c.realRuns, 0);
+  const evidenceMode: EvidenceMode =
+    totalSimulatedRuns === 0 ? 'real' : totalRealRuns === 0 ? 'simulated' : 'mixed';
+
+  const computedJudgeSummary: SuiteJudgeMetricsSummary | undefined =
+    input.judgeSummary ??
+    (allJudgeMetrics.length > 0
+      ? summarizeSuiteJudgeMetrics(allJudgeMetrics, totalRuns)
+      : undefined);
+
+  const placeholderPricingModels = [...placeholderModelsFound].sort();
+  const placeholderPricingUsed = placeholderPricingModels.length > 0;
+  const placeholderPricingNotice = placeholderPricingUsed
+    ? `[PLACEHOLDER PRICING] Cost/cache-savings estimates for ${placeholderPricingModels.join(', ')} use unpublished placeholder rates ($1.50/$8.00 per 1M tokens) — replace DEFAULT_MODEL_PRICING with published rates.`
+    : undefined;
 
   const nonExploratory = caseReports.filter((c) => c.priority !== 'exploratory');
   const gatedCases =
     input.includeExploratoryInGate || nonExploratory.length === 0 ? caseReports : nonExploratory;
 
   const gatedTaskRuns: TaskRuns = {};
+  const devTaskRuns: TaskRuns = {};
+  const heldoutTaskRuns: TaskRuns = {};
   for (const c of gatedCases) {
     gatedTaskRuns[c.id] = c.outcomes;
+    if (c.split === 'heldout') {
+      heldoutTaskRuns[c.id] = c.outcomes;
+    } else {
+      devTaskRuns[c.id] = c.outcomes;
+    }
+  }
+
+  let splitSummary: SplitOverfitSummary | undefined;
+  const devCaseCount = Object.keys(devTaskRuns).length;
+  const heldoutCaseCount = Object.keys(heldoutTaskRuns).length;
+  if (devCaseCount > 0 && heldoutCaseCount > 0) {
+    const sig = overfitSignal(devTaskRuns, heldoutTaskRuns, {
+      seed: input.bootstrapOptions?.seed,
+    });
+    splitSummary = {
+      devCases: devCaseCount,
+      heldoutCases: heldoutCaseCount,
+      devRate: sig.dev.rate,
+      heldoutRate: sig.heldout.rate,
+      devCi95: sig.dev.ci,
+      heldoutCi95: sig.heldout.ci,
+      gap: sig.gap,
+      overfitDetected: sig.overfit,
+    };
   }
 
   const allTaskRuns: TaskRuns = {};
@@ -400,6 +570,11 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
       `Paired baseline comparison regressed by ${(baselineComparison.delta * 100).toFixed(1)} pts (95% CI [${(baselineComparison.ci.low * 100).toFixed(1)}%, ${(baselineComparison.ci.high * 100).toFixed(1)}%])`,
     );
   }
+  if (input.blockOnOverfit === true && splitSummary?.overfitDetected) {
+    gateFailureReasons.push(
+      `Held-out split overfitting detected: held-out 95% CI [${(splitSummary.heldoutCi95.low * 100).toFixed(1)}%, ${(splitSummary.heldoutCi95.high * 100).toFixed(1)}%] sits strictly below dev 95% CI [${(splitSummary.devCi95.low * 100).toFixed(1)}%, ${(splitSummary.devCi95.high * 100).toFixed(1)}%] (gap ${(splitSummary.gap * 100).toFixed(1)} pts)`,
+    );
+  }
 
   const passed = gateFailureReasons.length === 0;
   const reasons = passed
@@ -408,16 +583,37 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
       ]
     : gateFailureReasons;
 
+  const totalJudgeCalls = computedJudgeSummary?.totalJudgeCalls ?? 0;
+  const cheapJudgeCalls = computedJudgeSummary?.cheapJudgeCalls ?? 0;
+  const strongJudgeCalls = computedJudgeSummary?.strongJudgeCalls ?? 0;
+  const simulatedJudgeCalls = computedJudgeSummary?.simulatedJudgeCalls ?? 0;
+  const skippedJudgeCalls = computedJudgeSummary?.skippedRubricAssertions ?? 0;
+  const judgeCallsPerRun =
+    computedJudgeSummary?.judgeCallsPerRun ??
+    (totalRuns > 0 ? Number((totalJudgeCalls / totalRuns).toFixed(4)) : 0);
+
   return {
     schemaVersion: 1,
     suiteName: input.suiteName ?? 'Agent Trajectory Evaluation Suite',
     mode: input.mode ?? 'custom',
     generatedAt: input.generatedAt ?? new Date().toISOString(),
+    evidenceMode,
+    ...(placeholderPricingNotice ? { placeholderPricingNotice } : {}),
     totals: {
       cases: caseReports.length,
       runs: totalRuns,
       passes: totalPasses,
       failures: totalFailures,
+      simulatedRuns: totalSimulatedRuns,
+      realRuns: totalRealRuns,
+      judgeCalls: totalJudgeCalls,
+      cheapJudgeCalls,
+      strongJudgeCalls,
+      simulatedJudgeCalls,
+      skippedJudgeCalls,
+      judgeCallsPerRun,
+      placeholderPricingUsed,
+      placeholderPricingModels,
       overallPassRate,
       rawRunPassRate: totalPasses / totalRuns,
       pooledWilson,
@@ -447,6 +643,12 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
     },
     cases: caseReports,
     ...(baselineComparison ? { baselineComparison } : {}),
+    ...(splitSummary ? { splitSummary } : {}),
+    ...(computedJudgeSummary ? { judgeSummary: computedJudgeSummary } : {}),
+    ...(input.calibrationSummary ? { calibrationSummary: input.calibrationSummary } : {}),
+    ...(input.mutationSummary ? { mutationSummary: input.mutationSummary } : {}),
+    ...(input.selectionSummary ? { selectionSummary: input.selectionSummary } : {}),
+    ...(input.driftSummary ? { driftSummary: input.driftSummary } : {}),
   };
 }
 
@@ -607,7 +809,7 @@ export function renderReportHtml(
       return `
         <tr>
           <td>
-            <div class="case-id">${escapeHtml(c.id)}</div>
+            <div class="case-id">${escapeHtml(c.id)} ${c.isSimulated ? '<span class="badge triage-flaky">[SIMULATED]</span>' : ''} <span class="early-tag">${escapeHtml(c.split)}</span></div>
             <div class="case-title">${escapeHtml(c.title)}</div>
             <div class="case-cat">${escapeHtml(c.category)}</div>
           </td>
@@ -685,6 +887,150 @@ export function renderReportHtml(
             : ''
         }
       </section>`;
+  }
+
+  const simulatedWarningText =
+    report.evidenceMode !== 'real'
+      ? `[SIMULATED EVIDENCE] ${report.totals.simulatedRuns} of ${report.totals.runs} runs used simulated bootstrap recordings or deterministic fixtures ($0 live API spend). Confidence intervals on 1-run deterministic replays carry no stochastic model variance. Set GEMINI_API_KEY and run 'npm run record -- --live' to record real Gemini 4 Carbon traces.`
+      : '';
+
+  const simulatedBannerHtml = simulatedWarningText
+    ? `<div class="banner" style="border-color:var(--warn);background:var(--warn-soft)">
+        <span class="verdict-pill" style="background:#c2740a">[SIMULATED]</span>
+        <div class="banner-reasons"><p style="margin:0;font-weight:600">${escapeHtml(simulatedWarningText)}</p>${
+          report.placeholderPricingNotice
+            ? `<p style="margin:6px 0 0;font-size:12.5px">${escapeHtml(report.placeholderPricingNotice)}</p>`
+            : ''
+        }</div>
+      </div>`
+    : report.placeholderPricingNotice
+      ? `<div class="banner" style="border-color:var(--warn);background:var(--warn-soft)">
+          <span class="verdict-pill" style="background:#c2740a">[PRICING]</span>
+          <div class="banner-reasons"><p style="margin:0">${escapeHtml(report.placeholderPricingNotice)}</p></div>
+        </div>`
+      : '';
+
+  const extraSectionsHtml: string[] = [];
+
+  if (report.judgeSummary || report.splitSummary || report.calibrationSummary) {
+    const cards: string[] = [];
+    if (report.judgeSummary) {
+      const js = report.judgeSummary;
+      const simInfo =
+        js.simulatedJudgeCalls > 0
+          ? `${js.simulatedJudgeCalls} simulated heuristic checks [SIMULATED] (not real LLM judge verdicts)`
+          : `${js.cheapJudgeCalls} cheap / ${js.strongJudgeCalls} strong`;
+      cards.push(`<div class="card">
+        <div class="kpi-label">Tiered Judge Calls / Run</div>
+        <div class="kpi-value">${js.judgeCallsPerRun.toFixed(2)} real/run</div>
+        <div class="kpi-sub">${js.totalJudgeCalls} real calls (${escapeHtml(simInfo)}) &middot; ${js.skippedRubricAssertions} skipped by free checks</div>
+      </div>`);
+    }
+    if (report.splitSummary) {
+      const sp = report.splitSummary;
+      cards.push(`<div class="card">
+        <div class="kpi-label">Dev vs Held-Out Split</div>
+        <div class="kpi-value">${sp.overfitDetected ? 'OVERFIT ALERT' : 'BALANCED'}</div>
+        <div class="kpi-sub">Dev (${sp.devCases}): ${formatPct(sp.devRate)} [${formatPct(sp.devCi95.low)}, ${formatPct(sp.devCi95.high)}] &middot; Held-out (${sp.heldoutCases}): ${formatPct(sp.heldoutRate)} [${formatPct(sp.heldoutCi95.low)}, ${formatPct(sp.heldoutCi95.high)}]</div>
+      </div>`);
+    }
+    if (report.calibrationSummary) {
+      const cal = report.calibrationSummary;
+      const statusDisplay =
+        cal.status === 'pending_human_labels'
+          ? 'PENDING_HUMAN_LABELS'
+          : cal.status.toUpperCase();
+      const kappaLine =
+        cal.status === 'calibrated' &&
+        cal.humanCeilingKappa !== undefined &&
+        cal.judgeConsensusKappa !== undefined
+          ? `Human ceiling κ=${cal.humanCeilingKappa.toFixed(3)} &middot; Judge κ=${cal.judgeConsensusKappa.toFixed(3)}${
+              cal.ceilingAttainmentRatio != null
+                ? ` (${(cal.ceilingAttainmentRatio * 100).toFixed(0)}% of ceiling)`
+                : ''
+            }`
+          : escapeHtml(cal.note);
+      const linkHtml = cal.labellingHtmlPath
+        ? ` &middot; <a href="${escapeHtml(cal.labellingHtmlPath)}">Open QA Labelling UI (${cal.itemCount} items)</a>`
+        : '';
+      cards.push(`<div class="card">
+        <div class="kpi-label">Dual-QA Judge Calibration</div>
+        <div class="kpi-value">${escapeHtml(statusDisplay)}</div>
+        <div class="kpi-sub">${kappaLine}${linkHtml}</div>
+      </div>`);
+    }
+    extraSectionsHtml.push(
+      `<section class="kpis" style="grid-template-columns:repeat(${Math.max(1, cards.length)},minmax(0,1fr))">${cards.join('')}</section>`,
+    );
+  }
+
+  if (report.mutationSummary) {
+    const ms = report.mutationSummary;
+    const auth = ms.byProvenance.author_synthetic;
+    const tmpl = ms.byProvenance.placeholder_template;
+    const prod = ms.byProvenance.production_incident;
+    const ext = ms.byProvenance.frozen_external_model;
+    const fmtBucket = (label: string, b: typeof prod | null, tag: string) =>
+      b
+        ? `<tr>
+            <td><strong>${escapeHtml(label)}</strong> <span class="early-tag">${escapeHtml(tag)}</span></td>
+            <td class="mono">${b.totalMutants}</td>
+            <td class="mono">${b.totalMutants > 0 ? `${b.killedDeterministic}/${b.totalMutants} (${formatPct(b.deterministicKillScore)})` : '0/0 (empty)'}</td>
+            <td class="mono">${b.totalMutants > 0 ? `${b.killedTiered}/${b.totalMutants} (${formatPct(b.tieredKillScore)})` : '0/0 (empty)'}</td>
+            <td class="mono">${b.falsePositives}/${b.healthyBaselineRuns}</td>
+          </tr>`
+        : '';
+    extraSectionsHtml.push(`
+      <section class="card full">
+        <div class="section-head">
+          <h2>Stratified Broken-Agent Mutation Kill Score</h2>
+          <span class="badge ${ms.realExternalCorpusEmpty ? 'triage-flaky' : 'triage-pass'}">${
+            ms.realExternalCorpusEmpty
+              ? '0 REAL EXTERNAL MUTANTS'
+              : `External ${ms.killedExternalTiered}/${ms.totalExternalMutants}`
+          }</span>
+        </div>
+        <p class="summary-copy">${escapeHtml(ms.honestyNote)}</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Provenance Bucket</th><th>Mutants</th><th>Deterministic Kill</th><th>Tiered Kill</th><th>Healthy False Positives</th></tr>
+            </thead>
+            <tbody>
+              ${fmtBucket('Author Synthetic (examples/refund-agent)', auth, 'author-coupled')}
+              ${fmtBucket('Placeholder Templates (external_broken_agents.frozen.json)', tmpl, 'author-coupled')}
+              ${fmtBucket('Production Incidents', prod, 'independent')}
+              ${fmtBucket('Frozen External Model', ext, 'independent')}
+            </tbody>
+          </table>
+        </div>
+      </section>`);
+  }
+
+  if (report.selectionSummary || report.driftSummary) {
+    const sel = report.selectionSummary;
+    const dr = report.driftSummary;
+    extraSectionsHtml.push(`
+      <section class="card full">
+        <div class="section-head">
+          <h2>Change-Impact Selection &amp; Nightly Provider Drift</h2>
+          <span class="meta">${dr ? `Drift: ${escapeHtml(dr.status.toUpperCase())}` : 'History Tracking'}</span>
+        </div>
+        ${
+          sel
+            ? `<p class="summary-copy">Selection mode: <code>${escapeHtml(sel.mode)}</code> &middot; Selected <strong>${sel.selectedCases}</strong> case(s), skipped <strong>${sel.skippedUnchangedCases}</strong> unchanged &middot; Changed components: <code>${escapeHtml(sel.changedComponents.join(', ') || 'none')}</code></p>`
+            : ''
+        }
+        ${
+          dr
+            ? `<p class="summary-copy">Provider drift status: <strong>${escapeHtml(dr.status)}</strong>${
+                dr.passRateDelta !== undefined
+                  ? ` &middot; Pass-rate delta ${(dr.passRateDelta * 100).toFixed(1)} pts (z=${(dr.suiteZScore ?? 0).toFixed(2)})`
+                  : ''
+              }${dr.simulatedWarning ? ` &middot; <em>${escapeHtml(dr.simulatedWarning)}</em>` : ''}</p>`
+            : ''
+        }
+      </section>`);
   }
 
   return `<!DOCTYPE html>
@@ -943,6 +1289,8 @@ footer a { color: var(--accent); text-decoration: none; }
     </div>
   </header>
 
+  ${simulatedBannerHtml}
+
   <div class="banner ${isShip ? 'ship' : 'block'}">
     <span class="verdict-pill">${escapeHtml(report.gate.verdict)}</span>
     <div class="banner-reasons">
@@ -970,10 +1318,12 @@ footer a { color: var(--accent); text-decoration: none; }
     </div>
     <div class="card">
       <div class="kpi-label">Total Cost, Tokens &amp; Latency</div>
-      <div class="kpi-value">$${report.totals.costUsd.toFixed(4)}</div>
+      <div class="kpi-value">$${report.totals.costUsd.toFixed(4)}${report.totals.placeholderPricingUsed ? ' <span class="early-tag" title="Uses unpublished placeholder model rates">placeholder*</span>' : ''}</div>
       <div class="kpi-sub">$${report.totals.costPerRunUsd.toFixed(4)}/run &middot; ${report.totals.tokens.total.toLocaleString('en-US')} tok &middot; p50 ${Math.round(report.totals.latencyMs.p50)}ms / p95 ${Math.round(report.totals.latencyMs.p95)}ms</div>
     </div>
   </section>
+
+  ${extraSectionsHtml.join('\n')}
 
   <section class="card full">
     <div class="section-head">
@@ -1021,16 +1371,87 @@ export function renderMarkdownSummary(report: EvalSuiteReport): string {
   const lines: string[] = [
     `## Agent Eval Gate: **${badge}** — ${report.suiteName}`,
     '',
-    `- **Mode:** \`${report.mode}\` | **Cases:** ${report.totals.cases} (${report.gate.blockerCases} blocker) | **Runs:** ${report.totals.passes}/${report.totals.runs} (${formatPct(report.totals.rawRunPassRate)})`,
+  ];
+
+  if (report.evidenceMode !== 'real') {
+    lines.push(
+      `> **[SIMULATED EVIDENCE]** ${report.totals.simulatedRuns} of ${report.totals.runs} runs used simulated bootstrap recordings or deterministic fixtures ($0 live API spend). Confidence intervals on 1-run deterministic replays carry no stochastic model variance. Set GEMINI_API_KEY and run 'npm run record -- --live' to record real Gemini 4 Carbon traces.`,
+      '',
+    );
+  }
+  if (report.placeholderPricingNotice) {
+    lines.push(`> ${report.placeholderPricingNotice}`, '');
+  }
+
+  lines.push(
+    `- **Mode:** \`${report.mode}\` | **Evidence:** \`${report.evidenceMode}\` | **Cases:** ${report.totals.cases} (${report.gate.blockerCases} blocker) | **Runs:** ${report.totals.passes}/${report.totals.runs} (${formatPct(report.totals.rawRunPassRate)})`,
     `- **Suite 95% CI:** \`[${formatPct(report.gate.suiteCi.low)}, ${formatPct(report.gate.suiteCi.high)}]\` (target lower bound \`>= ${formatPct(report.gate.target)}\`) | **Pooled Wilson 95% CI:** \`[${formatPct(report.totals.pooledWilson.low)}, ${formatPct(report.totals.pooledWilson.high)}]\``,
     `- **3+2 Triage:** ${report.totals.triageCounts.consistentPass} consistent pass, ${report.totals.triageCounts.flaky} flaky, ${report.totals.triageCounts.consistentFail} consistent fail`,
     `- **Spend & Latency:** \`$${report.totals.costUsd.toFixed(4)}\` (\`$${report.totals.costPerRunUsd.toFixed(4)}/run\`) | \`${report.totals.tokens.total}\` tokens | p50 \`${Math.round(report.totals.latencyMs.p50)}ms\` / p95 \`${Math.round(report.totals.latencyMs.p95)}ms\``,
+  );
+
+  if (report.judgeSummary) {
+    const js = report.judgeSummary;
+    const simNote =
+      js.simulatedJudgeCalls > 0
+        ? `, \`${js.simulatedJudgeCalls}\` simulated heuristic checks \`[SIMULATED]\` (not real judge verdicts)`
+        : '';
+    lines.push(
+      `- **Tiered Judge:** \`${js.judgeCallsPerRun.toFixed(2)}\` real calls/run (\`${js.cheapJudgeCalls}\` cheap, \`${js.strongJudgeCalls}\` strong${simNote}, \`${js.skippedRubricAssertions}\` skipped by free deterministic checks)`,
+    );
+  }
+  if (report.splitSummary) {
+    const sp = report.splitSummary;
+    lines.push(
+      `- **Dev vs Held-Out Split:** Dev (${sp.devCases}) \`${formatPct(sp.devRate)}\` \`[${formatPct(sp.devCi95.low)}, ${formatPct(sp.devCi95.high)}]\` vs Held-out (${sp.heldoutCases}) \`${formatPct(sp.heldoutRate)}\` \`[${formatPct(sp.heldoutCi95.low)}, ${formatPct(sp.heldoutCi95.high)}]\` — overfit: \`${sp.overfitDetected}\``,
+    );
+  }
+  if (report.calibrationSummary) {
+    const cal = report.calibrationSummary;
+    if (
+      cal.status === 'calibrated' &&
+      cal.humanCeilingKappa !== undefined &&
+      cal.judgeConsensusKappa !== undefined
+    ) {
+      lines.push(
+        `- **Judge Calibration:** \`CALIBRATED\` — Human ceiling κ=\`${cal.humanCeilingKappa.toFixed(3)}\`, Judge consensus κ=\`${cal.judgeConsensusKappa.toFixed(3)}\`${cal.labellingHtmlPath ? ` ([QA Labelling UI](${cal.labellingHtmlPath}))` : ''}`,
+      );
+    } else {
+      lines.push(
+        `- **Judge Calibration:** \`${cal.status === 'pending_human_labels' ? 'PENDING_HUMAN_LABELS' : cal.status.toUpperCase()}\` — ${cal.note}${cal.labellingHtmlPath ? ` ([QA Labelling UI](${cal.labellingHtmlPath}))` : ''}`,
+      );
+    }
+  }
+  if (report.mutationSummary) {
+    const ms = report.mutationSummary;
+    const auth = ms.byProvenance.author_synthetic;
+    const tmpl = ms.byProvenance.placeholder_template;
+    const prod = ms.byProvenance.production_incident;
+    const ext = ms.byProvenance.frozen_external_model;
+    lines.push(
+      `- **Stratified Mutations:** Author Synthetic \`${auth ? `${auth.killedTiered}/${auth.totalMutants}` : 'n/a'}\` (author-coupled) | Placeholder Templates \`${tmpl.killedDeterministic}/${tmpl.totalMutants}\` det / \`${tmpl.killedTiered}/${tmpl.totalMutants}\` tiered (author-coupled) | Production Incidents \`${prod.killedTiered}/${prod.totalMutants}\` | Frozen External Model \`${ext.killedTiered}/${ext.totalMutants}\` — ${ms.honestyNote}`,
+    );
+  }
+  if (report.selectionSummary) {
+    const sel = report.selectionSummary;
+    lines.push(
+      `- **Change Selection:** mode=\`${sel.mode}\`, selected=${sel.selectedCases}, skipped=${sel.skippedUnchangedCases} (changed: \`${sel.changedComponents.join(', ') || 'none'}\`)`,
+    );
+  }
+  if (report.driftSummary) {
+    const dr = report.driftSummary;
+    lines.push(
+      `- **Nightly Provider Drift:** \`${dr.status}\`${dr.simulatedWarning ? ` (${dr.simulatedWarning})` : ''}`,
+    );
+  }
+
+  lines.push(
     '',
     ...report.gate.reasons.map((r) => `> ${r}`),
     '',
     '| Case | Priority | Pass/Total | Wilson 95% CI | Triage | Cost | Notes |',
     '|---|---|---|---|---|---|---|',
-  ];
+  );
 
   for (const c of report.cases) {
     const notes =
@@ -1041,8 +1462,11 @@ export function renderMarkdownSummary(report: EvalSuiteReport): string {
           : c.stoppedEarly
             ? '3-run early stop'
             : 'OK';
+    const caseCell = c.isSimulated
+      ? `\`${sanitizeMdCell(c.id)}\` \`[SIMULATED]\``
+      : `\`${sanitizeMdCell(c.id)}\``;
     lines.push(
-      `| \`${sanitizeMdCell(c.id)}\` | ${c.priority} | ${c.passes}/${c.total} (${formatPct(c.passRate)}) | [${formatPct(c.wilson.low)}, ${formatPct(c.wilson.high)}] | ${formatTriageDisplay(c.triageLabel)} | $${c.costUsd.toFixed(4)} | ${notes} |`,
+      `| ${caseCell} | ${c.priority} | ${c.passes}/${c.total} (${formatPct(c.passRate)}) | [${formatPct(c.wilson.low)}, ${formatPct(c.wilson.high)}] | ${formatTriageDisplay(c.triageLabel)} | $${c.costUsd.toFixed(4)} | ${notes} |`,
     );
   }
 

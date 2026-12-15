@@ -86,6 +86,8 @@
     "check:golden": "npm run build --silent && node scripts/sync-golden-cases.ts --check",
     "check:pii": "npm run build --silent && node scripts/check-pii.ts",
     "check:judge": "npm run build --silent && node scripts/check-judge-calibration.ts",
+    "record": "npm run build --silent && node scripts/record-agent.ts",
+    "qa:prepare": "npm run build --silent && node scripts/prepare-qa-labelling.ts",
     "report": "npm run build --silent && node scripts/run-report.ts",
     "ci:pr": "npm run typecheck && npm run build && npm run check:pii && npm run check:golden && npm run check:judge && npm test && npm run report -- --mode=pr",
     "ci:nightly": "npm run build && node scripts/run-report.ts --mode=nightly --enforce-gate",
