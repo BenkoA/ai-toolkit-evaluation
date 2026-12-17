@@ -16,9 +16,25 @@ import {
 import type { StratifiedMutationReport } from './external-mutations.js';
 import type { BudgetReport, LimitName } from './guardrails.js';
 import { isPlaceholderPricingModel } from './llm-replay.js';
-import { assignSplit, overfitSignal } from './pipeline.js';
+import {
+  assignSplit,
+  attributeFailure,
+  overfitSignal,
+  summarizeFailureAttributions,
+  type FailureAttribution,
+  type FailureLayer,
+  type SuiteFailureAttributionSummary,
+} from './pipeline.js';
 import { summarizeTrace, type Priority, type Split, type Trace } from './schemas.js';
-import { mean, wilson, type Interval } from './stats.js';
+import {
+  mean,
+  passToTheK,
+  suitePassToTheK,
+  wilson,
+  type Interval,
+  type PassPowerKResult,
+  type SuitePassPowerKSummary,
+} from './stats.js';
 import {
   summarizeSuiteJudgeMetrics,
   type JudgeCallMetrics,
@@ -89,6 +105,8 @@ export interface EvalCaseReport {
   total: number;
   passRate: number;
   wilson: Interval;
+  /** Multi-run reliability `pass^k` (default k=3) alongside `pass@k`. */
+  passPowerK: PassPowerKResult;
   triage: Triage;
   triageLabel: TriageLabel;
   stoppedEarly: boolean;
@@ -105,6 +123,10 @@ export interface EvalCaseReport {
   latencyMs: LatencyStats;
   budgetTrips: LimitName[];
   failureReasons: string[];
+  /** Deduplicated root-cause layer attributions across failing runs for this case. */
+  failureAttributions: FailureAttribution[];
+  /** Dominant failure layer when `passes < total`. */
+  primaryFailureLayer?: FailureLayer;
 }
 
 export interface ReleaseGateSummary {
@@ -180,6 +202,8 @@ export interface EvalSuiteReport {
     /** Raw pooled run pass rate (`passes / runs`). */
     rawRunPassRate: number;
     pooledWilson: Interval;
+    /** Suite-level `pass^k` multi-run reliability summary (default k=3). */
+    passPowerK: SuitePassPowerKSummary;
     triageCounts: {
       consistentPass: number;
       flaky: number;
@@ -202,6 +226,8 @@ export interface EvalSuiteReport {
   mutationSummary?: StratifiedMutationReport;
   selectionSummary?: SuiteSelectionSummary;
   driftSummary?: ProviderDriftReport;
+  /** Root-cause failure attribution across prompt, retrieval, tool contract, trajectory loop, model truncation, and budget. */
+  failureAttributionSummary: SuiteFailureAttributionSummary;
 }
 
 export interface BuildSuiteReportInput {
@@ -229,12 +255,16 @@ export interface BuildSuiteReportInput {
   bootstrapOptions?: BootstrapOptions;
   /** Optional explicit model names to check against `PLACEHOLDER_PRICING_MODELS`. */
   modelsUsed?: string[];
+  /** Horizon `k` for multi-run `pass^k` reliability reporting (default 3). */
+  passKHorizon?: number;
   /** Optional pre-aggregated judge metrics summary (auto-computed when `sample.judgeMetrics` is present). */
   judgeSummary?: SuiteJudgeMetricsSummary;
   calibrationSummary?: SuiteCalibrationSummary;
   mutationSummary?: StratifiedMutationReport;
   selectionSummary?: SuiteSelectionSummary;
   driftSummary?: ProviderDriftReport;
+  /** Optional pre-computed failure attribution summary (auto-computed from failed runs when omitted). */
+  failureAttributionSummary?: SuiteFailureAttributionSummary;
 }
 
 export interface ReportRenderOptions {
@@ -310,11 +340,16 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
   if (!(target >= 0 && target <= 1)) {
     throw new RangeError(`target must be in [0, 1], got ${target}`);
   }
+  const passKHorizon = input.passKHorizon ?? 3;
+  if (!Number.isInteger(passKHorizon) || passKHorizon < 1) {
+    throw new RangeError(`passKHorizon must be a positive integer, got ${passKHorizon}`);
+  }
 
   const seenIds = new Set<string>();
   const allDurations: number[] = [];
   const suiteBudgetTrips: Array<{ caseId: string; limit: LimitName }> = [];
   const allJudgeMetrics: JudgeCallMetrics[] = [];
+  const allFailureAttributions: Array<{ caseId: string; attribution: FailureAttribution }> = [];
   const placeholderModelsFound = new Set<string>();
   for (const m of input.modelsUsed ?? []) {
     if (isPlaceholderPricingModel(m)) placeholderModelsFound.add(m);
@@ -343,6 +378,8 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
     const caseDurations: number[] = [];
     const caseTrips: LimitName[] = [];
     const reasons = new Set<string>(c.failureReasons ?? []);
+    const caseAttributionByLayer = new Map<FailureLayer, FailureAttribution>();
+    const caseLayerCounts = new Map<FailureLayer, number>();
 
     for (const sample of samples) {
       if (sample.simulated) {
@@ -409,12 +446,43 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
       if (sample.error) {
         reasons.add(sample.error);
       }
+
+      if (!sample.passed) {
+        const runTrips: string[] = [];
+        if (sample.budgetReport?.status === 'stopped' && sample.budgetReport.stoppedBy) {
+          runTrips.push(sample.budgetReport.stoppedBy);
+        } else if (traceSummary && traceSummary.guardrailTrips.length > 0) {
+          runTrips.push(...traceSummary.guardrailTrips);
+        }
+        const attr = attributeFailure({
+          trace: sample.trace,
+          error: sample.error,
+          failureReasons: c.failureReasons,
+          budgetTrips: runTrips,
+          tags: c.tags,
+        });
+        allFailureAttributions.push({ caseId: c.id, attribution: attr });
+        if (!caseAttributionByLayer.has(attr.layer)) {
+          caseAttributionByLayer.set(attr.layer, attr);
+        }
+        caseLayerCounts.set(attr.layer, (caseLayerCounts.get(attr.layer) ?? 0) + 1);
+      }
     }
 
     const caseWilson = wilson(passes, total);
+    const casePassPowerK = passToTheK(passes, total, passKHorizon);
     const caseTriage = triage(outcomes);
     const priority: Priority = c.priority ?? 'standard';
     const split: Split = c.split ?? assignSplit(c.id);
+    const failureAttributions = [...caseAttributionByLayer.values()];
+    let primaryFailureLayer: FailureLayer | undefined;
+    let bestLayerCount = 0;
+    for (const [layer, cnt] of caseLayerCounts.entries()) {
+      if (cnt > bestLayerCount) {
+        bestLayerCount = cnt;
+        primaryFailureLayer = layer;
+      }
+    }
 
     return {
       id: c.id,
@@ -428,6 +496,7 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
       total,
       passRate: caseWilson.rate,
       wilson: caseWilson,
+      passPowerK: casePassPowerK,
       triage: caseTriage,
       triageLabel: mapTriageLabel(caseTriage.group),
       stoppedEarly: c.stoppedEarly ?? false,
@@ -448,6 +517,8 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
       latencyMs: computeLatencyStats(caseDurations),
       budgetTrips: caseTrips,
       failureReasons: [...reasons],
+      failureAttributions,
+      ...(primaryFailureLayer ? { primaryFailureLayer } : {}),
     };
   });
 
@@ -456,6 +527,12 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
   const totalFailures = totalRuns - totalPasses;
   const overallPassRate = mean(caseReports.map((c) => c.passRate));
   const pooledWilson = wilson(totalPasses, totalRuns);
+  const suitePassK = suitePassToTheK(
+    caseReports.map((c) => ({ successes: c.passes, runs: c.total })),
+    passKHorizon,
+  );
+  const failureAttributionSummary =
+    input.failureAttributionSummary ?? summarizeFailureAttributions(allFailureAttributions);
 
   const triageCounts = {
     consistentPass: caseReports.filter((c) => c.triageLabel === 'consistent_pass').length,
@@ -617,6 +694,7 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
       overallPassRate,
       rawRunPassRate: totalPasses / totalRuns,
       pooledWilson,
+      passPowerK: suitePassK,
       triageCounts,
       tokens: {
         input: totalInputTokens,
@@ -649,6 +727,7 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
     ...(input.mutationSummary ? { mutationSummary: input.mutationSummary } : {}),
     ...(input.selectionSummary ? { selectionSummary: input.selectionSummary } : {}),
     ...(input.driftSummary ? { driftSummary: input.driftSummary } : {}),
+    failureAttributionSummary,
   };
 }
 
@@ -798,13 +877,19 @@ export function renderReportHtml(
       const barClass =
         c.passes === c.total ? 'ci-fill-ok' : c.passes === 0 ? 'ci-fill-bad' : 'ci-fill-warn';
 
+      const layerBadge = c.primaryFailureLayer
+        ? `<div style="margin-bottom:4px"><span class="early-tag" title="${escapeHtml(c.failureAttributions[0]?.remediation ?? '')}">layer: ${escapeHtml(c.primaryFailureLayer)}</span></div>`
+        : '';
+
       const reasonsHtml =
-        c.failureReasons.length === 0 && c.budgetTrips.length === 0
+        c.failureReasons.length === 0 && c.budgetTrips.length === 0 && !c.primaryFailureLayer
           ? '<span class="muted">—</span>'
-          : `<ul class="reasons-list">${[
+          : `${layerBadge}<ul class="reasons-list">${[
               ...c.budgetTrips.map((t) => `<li>Budget tripped: <code>${escapeHtml(t)}</code></li>`),
               ...c.failureReasons.map((r) => `<li>${escapeHtml(r)}</li>`),
             ].join('')}</ul>`;
+
+      const passKVal = c.passPowerK.unbiased ?? c.passPowerK.plugin;
 
       return `
         <tr>
@@ -817,6 +902,7 @@ export function renderReportHtml(
           <td class="mono">
             <strong>${c.passes}/${c.total}</strong> (${formatPct(c.passRate)})
             ${c.stoppedEarly ? '<span class="early-tag" title="Sequential 3-or-N early stop">3-stop</span>' : ''}
+            <div class="muted-sm">pass^${c.passPowerK.k}: ${formatPct(passKVal)}</div>
           </td>
           <td>
             <div class="ci-cell">
@@ -1030,6 +1116,36 @@ export function renderReportHtml(
               }${dr.simulatedWarning ? ` &middot; <em>${escapeHtml(dr.simulatedWarning)}</em>` : ''}</p>`
             : ''
         }
+      </section>`);
+  }
+
+  if (report.failureAttributionSummary.totalAttributedFailures > 0) {
+    const fa = report.failureAttributionSummary;
+    const rows = fa.byLayer
+      .map(
+        (b) => `<tr>
+          <td class="mono"><strong>${escapeHtml(b.layer)}</strong></td>
+          <td class="mono">${b.failedRuns} (${formatPct(b.shareOfFailures)})</td>
+          <td class="mono">${escapeHtml(b.affectedCaseIds.join(', '))}</td>
+          <td>${escapeHtml(b.remediation)}</td>
+        </tr>`,
+      )
+      .join('\n');
+    extraSectionsHtml.push(`
+      <section class="card full">
+        <div class="section-head">
+          <h2>Root-Cause Failure Attribution (Actionability Breakdown)</h2>
+          <span class="meta">Dominant layer: ${escapeHtml(fa.dominantLayer ?? 'none')} (${fa.totalAttributedFailures} failed run(s))</span>
+        </div>
+        ${fa.topRemediation ? `<p class="summary-copy"><strong>Next action:</strong> ${escapeHtml(fa.topRemediation)}</p>` : ''}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Failure Layer</th><th>Failed Runs</th><th>Affected Cases</th><th>Recommended Fix</th></tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
       </section>`);
   }
 
@@ -1309,7 +1425,7 @@ footer a { color: var(--accent); text-decoration: none; }
     <div class="card">
       <div class="kpi-label">Suite / Pooled Wilson 95% CI</div>
       <div class="kpi-value">[${formatPct(report.gate.suiteCi.low)}, ${formatPct(report.gate.suiteCi.high)}]</div>
-      <div class="kpi-sub">Pooled [${formatPct(report.totals.pooledWilson.low)}, ${formatPct(report.totals.pooledWilson.high)}] &middot; Target ${formatPct(report.gate.target)}</div>
+      <div class="kpi-sub">Pooled [${formatPct(report.totals.pooledWilson.low)}, ${formatPct(report.totals.pooledWilson.high)}] &middot; pass^${report.totals.passPowerK.k} ${formatPct(report.totals.passPowerK.unbiasedMean ?? report.totals.passPowerK.pluginMean)}</div>
     </div>
     <div class="card">
       <div class="kpi-label">3+2 Flaky Triage</div>
@@ -1386,6 +1502,7 @@ export function renderMarkdownSummary(report: EvalSuiteReport): string {
   lines.push(
     `- **Mode:** \`${report.mode}\` | **Evidence:** \`${report.evidenceMode}\` | **Cases:** ${report.totals.cases} (${report.gate.blockerCases} blocker) | **Runs:** ${report.totals.passes}/${report.totals.runs} (${formatPct(report.totals.rawRunPassRate)})`,
     `- **Suite 95% CI:** \`[${formatPct(report.gate.suiteCi.low)}, ${formatPct(report.gate.suiteCi.high)}]\` (target lower bound \`>= ${formatPct(report.gate.target)}\`) | **Pooled Wilson 95% CI:** \`[${formatPct(report.totals.pooledWilson.low)}, ${formatPct(report.totals.pooledWilson.high)}]\``,
+    `- **pass^${report.totals.passPowerK.k} Reliability:** \`${formatPct(report.totals.passPowerK.unbiasedMean ?? report.totals.passPowerK.pluginMean)}\` (${report.totals.passPowerK.unbiasedMean !== null ? `unbiased across ${report.totals.passPowerK.eligibleTasksForUnbiased} task(s)` : 'plug-in'}, conservative Wilson-low^${report.totals.passPowerK.k} \`${formatPct(report.totals.passPowerK.wilsonLowMean)}\`)`,
     `- **3+2 Triage:** ${report.totals.triageCounts.consistentPass} consistent pass, ${report.totals.triageCounts.flaky} flaky, ${report.totals.triageCounts.consistentFail} consistent fail`,
     `- **Spend & Latency:** \`$${report.totals.costUsd.toFixed(4)}\` (\`$${report.totals.costPerRunUsd.toFixed(4)}/run\`) | \`${report.totals.tokens.total}\` tokens | p50 \`${Math.round(report.totals.latencyMs.p50)}ms\` / p95 \`${Math.round(report.totals.latencyMs.p95)}ms\``,
   );
@@ -1442,6 +1559,13 @@ export function renderMarkdownSummary(report: EvalSuiteReport): string {
     const dr = report.driftSummary;
     lines.push(
       `- **Nightly Provider Drift:** \`${dr.status}\`${dr.simulatedWarning ? ` (${dr.simulatedWarning})` : ''}`,
+    );
+  }
+  if (report.failureAttributionSummary.totalAttributedFailures > 0) {
+    const fa = report.failureAttributionSummary;
+    const breakdown = fa.byLayer.map((b) => `\`${b.layer}\`: ${b.failedRuns}`).join(', ');
+    lines.push(
+      `- **Failure Attribution:** ${breakdown} — **Next fix:** ${fa.topRemediation ?? 'n/a'}`,
     );
   }
 

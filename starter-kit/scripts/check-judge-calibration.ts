@@ -24,6 +24,8 @@ export async function runJudgeCalibrationCli(argv: string[], cwd = process.cwd()
   const minHumanKappa = minHumanKappaArg ? Number(minHumanKappaArg.split('=')[1]) : 0.6;
   const minKappaArg = argv.find((a) => a.startsWith('--min-kappa='));
   const minKappa = minKappaArg ? Number(minKappaArg.split('=')[1]) : 0.6;
+  const maxVerbosityArg = argv.find((a) => a.startsWith('--max-verbosity-corr='));
+  const maxVerbosityCorr = maxVerbosityArg ? Number(maxVerbosityArg.split('=')[1]) : undefined;
   const providerArg = argv.find((a) => a.startsWith('--provider='));
   const provider = (providerArg ? providerArg.split('=')[1] : 'gemini') as
     | 'openai'
@@ -128,10 +130,24 @@ export async function runJudgeCalibrationCli(argv: string[], cwd = process.cwd()
       ? `${(report.ceilingAttainmentRatio * 100).toFixed(1)}% of Human Ceiling`
       : 'N/A (human ceiling <= 0)';
 
-  const summaryLine = `Human-Human Ceiling κ = ${report.humanInterAnnotatorKappa.toFixed(3)} (95% CI [${report.humanKappaCi95.low.toFixed(3)}, ${report.humanKappaCi95.high.toFixed(3)}], min ${report.minHumanKappa.toFixed(2)}) | Judge Consensus κ = ${report.judgeConsensusKappa.toFixed(3)} (${ceilingPct}, target >= ${report.effectiveTargetKappa.toFixed(3)}) | Paired=${report.pairedCount}, Consensus=${report.consensusCount} | Recalibrated=${report.recalibrated} (Live $${report.costSummary.liveCostUsd.toFixed(4)}, Cached=${report.costSummary.cachedCount})`;
+  const verbosityNote = report.verbosityBias
+    ? ` | Verbosity ρ = ${report.verbosityBias.effectiveCorrelation.toFixed(3)} (${report.verbosityBias.biased ? 'BIASED' : 'OK'})`
+    : '';
 
-  if (!report.passed) {
+  const summaryLine = `Human-Human Ceiling κ = ${report.humanInterAnnotatorKappa.toFixed(3)} (95% CI [${report.humanKappaCi95.low.toFixed(3)}, ${report.humanKappaCi95.high.toFixed(3)}], min ${report.minHumanKappa.toFixed(2)}) | Judge Consensus κ = ${report.judgeConsensusKappa.toFixed(3)} (${ceilingPct}, target >= ${report.effectiveTargetKappa.toFixed(3)}) | Paired=${report.pairedCount}, Consensus=${report.consensusCount} | Recalibrated=${report.recalibrated} (Live $${report.costSummary.liveCostUsd.toFixed(4)}, Cached=${report.costSummary.cachedCount})${verbosityNote}`;
+
+  const verbosityBlocked =
+    maxVerbosityCorr !== undefined &&
+    report.verbosityBias !== undefined &&
+    Math.abs(report.verbosityBias.effectiveCorrelation) > maxVerbosityCorr;
+
+  if (!report.passed || verbosityBlocked) {
     console.error(`[Judge Calibration] BLOCKED: ${summaryLine}`);
+    if (verbosityBlocked && report.verbosityBias) {
+      console.error(
+        `  - Verbosity correlation |${report.verbosityBias.effectiveCorrelation.toFixed(3)}| exceeded --max-verbosity-corr=${maxVerbosityCorr.toFixed(2)}`,
+      );
+    }
     for (const d of report.disagreements.slice(0, 10)) {
       console.error(
         `  - ${d.id} (${d.caseId}): consensus=${d.consensusLabel ? 'PASS' : 'FAIL'} vs judge=${d.judgeLabel ? 'PASS' : 'FAIL'} (${d.judgeRationale ?? 'no rationale'})`,

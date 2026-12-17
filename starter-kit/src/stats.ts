@@ -173,3 +173,183 @@ export function cohensKappa(a: boolean[], b: boolean[]): number {
   const pe = (aYes / n) * (bYes / n) + (1 - aYes / n) * (1 - bYes / n);
   return pe === 1 ? 1 : (po - pe) / (1 - pe);
 }
+
+export interface PassPowerKResult {
+  k: number;
+  successes: number;
+  runs: number;
+  /** Unbiased hypergeometric estimator C(c, k) / C(n, k) (Yao et al., tau-bench) when k <= runs; null when k > runs. */
+  unbiased: number | null;
+  /** Plug-in estimator (c / n)^k, defined for any k >= 1. */
+  plugin: number;
+  /** Conservative lower bound (wilson_low)^k at confidence z (default 95%). */
+  wilsonLow: number;
+  /** Unbiased pass@k = 1 - C(n - c, k) / C(n, k) (Chen et al., Codex) when k <= runs; null when k > runs. */
+  passAtKUnbiased: number | null;
+  /** Plug-in pass@k = 1 - (1 - c / n)^k. */
+  passAtKPlugin: number;
+}
+
+/**
+ * Multi-run reliability metric `pass^k` (fraction of tasks/attempts where ALL k
+ * independent runs succeed) alongside `pass@k` (at least 1 of k succeeds).
+ */
+export function passToTheK(successes: number, runs: number, k: number, z = 1.96): PassPowerKResult {
+  if (!Number.isInteger(runs) || runs < 1) throw new RangeError(`runs must be a positive integer, got ${runs}`);
+  if (!Number.isInteger(successes) || successes < 0 || successes > runs) {
+    throw new RangeError(`successes must be an integer in [0, runs], got ${successes}`);
+  }
+  if (!Number.isInteger(k) || k < 1) throw new RangeError(`k must be a positive integer, got ${k}`);
+
+  const p = successes / runs;
+  const w = wilson(successes, runs, z);
+  const plugin = Math.pow(p, k);
+  const wilsonLow = Math.pow(w.low, k);
+  const passAtKPlugin = 1 - Math.pow(1 - p, k);
+
+  let unbiased: number | null = null;
+  let passAtKUnbiased: number | null = null;
+
+  if (k <= runs) {
+    if (successes < k) {
+      unbiased = 0;
+    } else {
+      let prod = 1;
+      for (let i = 0; i < k; i++) {
+        prod *= (successes - i) / (runs - i);
+      }
+      unbiased = Math.min(1, Math.max(0, prod));
+    }
+
+    const failures = runs - successes;
+    if (failures < k) {
+      passAtKUnbiased = 1;
+    } else {
+      let failProd = 1;
+      for (let i = 0; i < k; i++) {
+        failProd *= (failures - i) / (runs - i);
+      }
+      passAtKUnbiased = Math.min(1, Math.max(0, 1 - failProd));
+    }
+  }
+
+  return {
+    k,
+    successes,
+    runs,
+    unbiased,
+    plugin,
+    wilsonLow,
+    passAtKUnbiased,
+    passAtKPlugin,
+  };
+}
+
+export interface SuitePassPowerKSummary {
+  k: number;
+  totalTasks: number;
+  /** Count of tasks with runs >= k eligible for the unbiased estimator. */
+  eligibleTasksForUnbiased: number;
+  /** Mean unbiased pass^k across tasks with runs >= k (null if no task has runs >= k). */
+  unbiasedMean: number | null;
+  /** Mean plug-in pass^k across all tasks. */
+  pluginMean: number;
+  /** Mean conservative (wilson_low)^k across all tasks. */
+  wilsonLowMean: number;
+  /** Mean plug-in pass@k across all tasks. */
+  passAtKPluginMean: number;
+}
+
+/** Aggregates per-task `pass^k` across a suite of tasks. */
+export function suitePassToTheK(
+  tasks: ReadonlyArray<{ successes: number; runs: number }>,
+  k: number,
+  z = 1.96,
+): SuitePassPowerKSummary {
+  if (!Number.isInteger(k) || k < 1) throw new RangeError(`k must be a positive integer, got ${k}`);
+  if (tasks.length === 0) {
+    return {
+      k,
+      totalTasks: 0,
+      eligibleTasksForUnbiased: 0,
+      unbiasedMean: null,
+      pluginMean: 0,
+      wilsonLowMean: 0,
+      passAtKPluginMean: 0,
+    };
+  }
+
+  let pluginSum = 0;
+  let wilsonLowSum = 0;
+  let passAtKSum = 0;
+  let unbiasedSum = 0;
+  let eligible = 0;
+
+  for (const t of tasks) {
+    const r = passToTheK(t.successes, t.runs, k, z);
+    pluginSum += r.plugin;
+    wilsonLowSum += r.wilsonLow;
+    passAtKSum += r.passAtKPlugin;
+    if (r.unbiased !== null) {
+      unbiasedSum += r.unbiased;
+      eligible += 1;
+    }
+  }
+
+  return {
+    k,
+    totalTasks: tasks.length,
+    eligibleTasksForUnbiased: eligible,
+    unbiasedMean: eligible > 0 ? unbiasedSum / eligible : null,
+    pluginMean: pluginSum / tasks.length,
+    wilsonLowMean: wilsonLowSum / tasks.length,
+    passAtKPluginMean: passAtKSum / tasks.length,
+  };
+}
+
+/** Sample Pearson correlation r in [-1, 1]. Returns 0 when either variable has zero variance. */
+export function pearsonCorrelation(xs: number[], ys: number[]): number {
+  if (xs.length !== ys.length || xs.length < 2) {
+    throw new RangeError("pearsonCorrelation requires two equal-length arrays with at least 2 elements");
+  }
+  const mx = mean(xs);
+  const my = mean(ys);
+  let num = 0;
+  let dx2 = 0;
+  let dy2 = 0;
+  for (let i = 0; i < xs.length; i++) {
+    const dx = xs[i]! - mx;
+    const dy = ys[i]! - my;
+    num += dx * dy;
+    dx2 += dx * dx;
+    dy2 += dy * dy;
+  }
+  const denom = Math.sqrt(dx2 * dy2);
+  return denom === 0 ? 0 : Math.max(-1, Math.min(1, num / denom));
+}
+
+function averageTieRanks(xs: number[]): number[] {
+  const indexed = xs.map((v, idx) => ({ v, idx })).sort((a, b) => a.v - b.v);
+  const ranks = new Array<number>(xs.length);
+  let i = 0;
+  while (i < indexed.length) {
+    let j = i + 1;
+    while (j < indexed.length && indexed[j]!.v === indexed[i]!.v) {
+      j += 1;
+    }
+    const avgRank = (i + 1 + j) / 2;
+    for (let m = i; m < j; m++) {
+      ranks[indexed[m]!.idx] = avgRank;
+    }
+    i = j;
+  }
+  return ranks;
+}
+
+/** Spearman rank correlation rho in [-1, 1] with average-tie ranking. */
+export function spearmanCorrelation(xs: number[], ys: number[]): number {
+  if (xs.length !== ys.length || xs.length < 2) {
+    throw new RangeError("spearmanCorrelation requires two equal-length arrays with at least 2 elements");
+  }
+  return pearsonCorrelation(averageTieRanks(xs), averageTieRanks(ys));
+}

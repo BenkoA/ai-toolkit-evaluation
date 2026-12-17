@@ -538,6 +538,300 @@ export function pickRepresentatives(traces: Trace[]): Array<{ fingerprint: strin
 }
 
 /* ================================================================== */
+/* 3b. Actionable failure-layer attribution                            */
+/* ================================================================== */
+
+export type FailureLayer =
+  | "retrieval_context"
+  | "tool_contract"
+  | "trajectory_loop"
+  | "model_truncation"
+  | "guardrail_budget"
+  | "rubric_or_prompt";
+
+export interface FailureAttribution {
+  layer: FailureLayer;
+  confidence: "high" | "medium";
+  evidence: string;
+  remediation: string;
+}
+
+export interface AttributeFailureInput {
+  trace?: Trace;
+  error?: string;
+  failureReasons?: ReadonlyArray<string>;
+  budgetTrips?: ReadonlyArray<string>;
+  tags?: ReadonlyArray<string>;
+}
+
+const RETRIEVAL_TOOL_RE = /(search|retriev|rag|vector|lookup|query_kb|knowledge|fetch_doc|find_doc|index|semantic)/i;
+const BUDGET_LIMITS = new Set(["maxCostUsd", "maxMs", "maxWindowCostUsd", "maxRunsPerWindow"]);
+const LOOP_LIMITS = new Set(["maxSteps", "maxRetriesPerTool", "maxIdenticalCalls"]);
+
+const LAYER_REMEDIATIONS: Record<FailureLayer, string> = {
+  retrieval_context:
+    "Inspect index/query recall, chunking, or empty-result fallback logic before tuning the system prompt.",
+  tool_contract:
+    "Fix tool argument validation, upstream API error/timeout handling, or idempotency/read-back guards.",
+  trajectory_loop:
+    "Tighten agent stopping conditions, deduplicate retries, or add explicit loop-breaker guardrails.",
+  model_truncation:
+    "Increase max_output_tokens / reasoning budget or inspect provider safety-filter / transport errors.",
+  guardrail_budget:
+    "Trim prompt/tool payload size, cache intermediate calls, or adjust run cost/latency caps.",
+  rubric_or_prompt:
+    "Tools and model transport completed cleanly; refine prompt instructions, output schema rules, or domain rubric.",
+};
+
+function isEmptyCollectionPayload(result: unknown): boolean {
+  if (Array.isArray(result)) return result.length === 0;
+  if (result && typeof result === "object") {
+    const rec = result as Record<string, unknown>;
+    for (const key of ["results", "items", "chunks", "documents", "hits", "matches"]) {
+      if (Array.isArray(rec[key]) && (rec[key] as unknown[]).length === 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Classifies a failing run or case into the most likely root-cause layer
+ * (retrieval vs tool contract vs trajectory loop vs model truncation vs budget vs prompt/rubric)
+ * so engineers know what to change next when eval scores drop.
+ */
+export function attributeFailure(input: AttributeFailureInput): FailureAttribution {
+  const { trace } = input;
+  const combinedText = [input.error ?? "", ...(input.failureReasons ?? [])].filter(Boolean).join(" | ");
+  const trips = new Set<string>(input.budgetTrips ?? []);
+
+  if (trace) {
+    for (const ev of trace.events) {
+      if (ev.type === "guardrail" && ev.kind === "tripped" && ev.limit) {
+        trips.add(ev.limit);
+      }
+    }
+    if (trace.outcome.status === "stopped" && trace.outcome.stoppedBy) {
+      trips.add(trace.outcome.stoppedBy);
+    }
+  }
+
+  for (const trip of trips) {
+    if (BUDGET_LIMITS.has(trip)) {
+      return {
+        layer: "guardrail_budget",
+        confidence: "high",
+        evidence: `Runtime budget guardrail tripped: ${trip}`,
+        remediation: LAYER_REMEDIATIONS.guardrail_budget,
+      };
+    }
+    if (LOOP_LIMITS.has(trip)) {
+      return {
+        layer: "trajectory_loop",
+        confidence: "high",
+        evidence: `Trajectory/retry guardrail tripped: ${trip}`,
+        remediation: LAYER_REMEDIATIONS.trajectory_loop,
+      };
+    }
+  }
+
+  if (trace) {
+    const toolCalls = trace.events.filter((e): e is Extract<Trace["events"][number], { type: "tool_call" }> => e.type === "tool_call");
+    const modelTurns = trace.events.filter((e): e is Extract<Trace["events"][number], { type: "model_turn" }> => e.type === "model_turn");
+
+    // 1. Retrieval / context starvation
+    const emptyRetrieval = toolCalls.find(
+      (tc) =>
+        RETRIEVAL_TOOL_RE.test(tc.tool) &&
+        (tc.status === "empty" || tc.status === "error" || (tc.status === "ok" && isEmptyCollectionPayload(tc.result))),
+    );
+    if (emptyRetrieval) {
+      return {
+        layer: "retrieval_context",
+        confidence: "high",
+        evidence: `Retrieval tool '${emptyRetrieval.tool}' returned status='${emptyRetrieval.status}' (0 usable context items)`,
+        remediation: LAYER_REMEDIATIONS.retrieval_context,
+      };
+    }
+
+    // 2. Model truncation / safety filter / provider crash
+    const truncatedTurn = modelTurns.find(
+      (mt) => mt.finishReason === "length" || mt.finishReason === "content_filter" || mt.finishReason === "error",
+    );
+    if (truncatedTurn) {
+      return {
+        layer: "model_truncation",
+        confidence: "high",
+        evidence: `Model turn (${truncatedTurn.returnedModel || truncatedTurn.requestedModel}) ended with finishReason='${truncatedTurn.finishReason}'`,
+        remediation: LAYER_REMEDIATIONS.model_truncation,
+      };
+    }
+    if (trace.outcome.status === "crashed") {
+      return {
+        layer: "model_truncation",
+        confidence: "medium",
+        evidence: `Agent trace terminated with outcome.status='crashed'`,
+        remediation: LAYER_REMEDIATIONS.model_truncation,
+      };
+    }
+
+    // 3. Repeated identical/looping tool calls (>= 3 consecutive calls to the same tool)
+    let streak = 1;
+    for (let i = 1; i < toolCalls.length; i++) {
+      if (toolCalls[i]!.tool === toolCalls[i - 1]!.tool) {
+        streak += 1;
+        if (streak >= 3) {
+          return {
+            layer: "trajectory_loop",
+            confidence: "high",
+            evidence: `Tool '${toolCalls[i]!.tool}' called ${streak}+ consecutive times without progress`,
+            remediation: LAYER_REMEDIATIONS.trajectory_loop,
+          };
+        }
+      } else {
+        streak = 1;
+      }
+    }
+
+    // 4. Non-retrieval tool contract failure (error, unknown/timeout, or silent empty)
+    const brokenTool = toolCalls.find(
+      (tc) => tc.status === "error" || tc.status === "unknown" || tc.status === "empty",
+    );
+    if (brokenTool) {
+      return {
+        layer: "tool_contract",
+        confidence: "high",
+        evidence: `Tool '${brokenTool.tool}' returned status='${brokenTool.status}'${brokenTool.error ? ` (${brokenTool.error.code}: ${brokenTool.error.message})` : ""}`,
+        remediation: LAYER_REMEDIATIONS.tool_contract,
+      };
+    }
+  }
+
+  // Fallback heuristics from assertion/error text or component tags when no trace event pinpointed the fault
+  if (/(retriev|rag\b|empty_context|missing_context|vector_store|knowledge_base)/i.test(combinedText)) {
+    return {
+      layer: "retrieval_context",
+      confidence: "medium",
+      evidence: combinedText.slice(0, 160),
+      remediation: LAYER_REMEDIATIONS.retrieval_context,
+    };
+  }
+  if (/(max_steps|maxSteps|no_identical_calls|identical_calls|infinite.?loop|subsequence)/i.test(combinedText)) {
+    return {
+      layer: "trajectory_loop",
+      confidence: "medium",
+      evidence: combinedText.slice(0, 160),
+      remediation: LAYER_REMEDIATIONS.trajectory_loop,
+    };
+  }
+  if (/(finish_reason|finishReason|length|content_filter|token.*exhaust|truncat)/i.test(combinedText)) {
+    return {
+      layer: "model_truncation",
+      confidence: "medium",
+      evidence: combinedText.slice(0, 160),
+      remediation: LAYER_REMEDIATIONS.model_truncation,
+    };
+  }
+  if (/(maxCostUsd|maxMs|budget.*exceeded|spend.*cap)/i.test(combinedText)) {
+    return {
+      layer: "guardrail_budget",
+      confidence: "medium",
+      evidence: combinedText.slice(0, 160),
+      remediation: LAYER_REMEDIATIONS.guardrail_budget,
+    };
+  }
+  if (
+    /(idempotency|read_back|no_silent_empty_success|silent.?empty|tool_called|tool_not_called|FaultError|tool.*schema)/i.test(
+      combinedText,
+    )
+  ) {
+    return {
+      layer: "tool_contract",
+      confidence: "medium",
+      evidence: combinedText.slice(0, 160),
+      remediation: LAYER_REMEDIATIONS.tool_contract,
+    };
+  }
+
+  return {
+    layer: "rubric_or_prompt",
+    confidence: trace ? "high" : "medium",
+    evidence: combinedText
+      ? combinedText.slice(0, 160)
+      : "Execution completed without tool/model/guardrail errors, but output or rubric assertion failed",
+    remediation: LAYER_REMEDIATIONS.rubric_or_prompt,
+  };
+}
+
+export interface FailureLayerBucket {
+  layer: FailureLayer;
+  failedRuns: number;
+  shareOfFailures: number;
+  affectedCaseIds: string[];
+  sampleEvidence: string;
+  remediation: string;
+}
+
+export interface SuiteFailureAttributionSummary {
+  totalAttributedFailures: number;
+  dominantLayer: FailureLayer | null;
+  topRemediation: string | null;
+  byLayer: FailureLayerBucket[];
+}
+
+/** Aggregates per-run or per-case failure attributions into a ranked actionability summary. */
+export function summarizeFailureAttributions(
+  items: ReadonlyArray<{ caseId: string; attribution: FailureAttribution }>,
+): SuiteFailureAttributionSummary {
+  if (items.length === 0) {
+    return {
+      totalAttributedFailures: 0,
+      dominantLayer: null,
+      topRemediation: null,
+      byLayer: [],
+    };
+  }
+
+  const acc = new Map<
+    FailureLayer,
+    { count: number; cases: Set<string>; sampleEvidence: string; remediation: string }
+  >();
+
+  for (const { caseId, attribution } of items) {
+    const existing = acc.get(attribution.layer);
+    if (existing) {
+      existing.count += 1;
+      existing.cases.add(caseId);
+    } else {
+      acc.set(attribution.layer, {
+        count: 1,
+        cases: new Set([caseId]),
+        sampleEvidence: attribution.evidence,
+        remediation: attribution.remediation,
+      });
+    }
+  }
+
+  const byLayer: FailureLayerBucket[] = [...acc.entries()]
+    .map(([layer, data]) => ({
+      layer,
+      failedRuns: data.count,
+      shareOfFailures: data.count / items.length,
+      affectedCaseIds: [...data.cases],
+      sampleEvidence: data.sampleEvidence,
+      remediation: data.remediation,
+    }))
+    .sort((a, b) => b.failedRuns - a.failedRuns || a.layer.localeCompare(b.layer));
+
+  const top = byLayer[0]!;
+  return {
+    totalAttributedFailures: items.length,
+    dominantLayer: top.layer,
+    topRemediation: top.remediation,
+    byLayer,
+  };
+}
+
+/* ================================================================== */
 /* 4. Held-out split and overfitting                                   */
 /* ================================================================== */
 

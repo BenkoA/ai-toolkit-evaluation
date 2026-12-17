@@ -216,8 +216,9 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
   <section class="card">
     <div class="ch">
       <div class="ch-left"><h2>Multi-Step &amp; pass@k / pass^k</h2></div>
-      <div class="seg" id="pkMode" style="min-width:210px">
+      <div class="seg" id="pkMode" style="min-width:265px">
         <button data-pk="fwd" class="on">Forward</button>
+        <button data-pk="emp">Sample (τ)</button>
         <button data-pk="rev">Reverse</button>
         <button data-pk="var">Steps</button>
       </div>
@@ -230,6 +231,17 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
       </div>
       <div class="bar"><div class="t"><strong>pass@k</strong><small>At least 1 of k succeeds (retryable UX)</small><span class="n" id="pat">—</span></div><div class="meter"><i id="patb"></i></div></div>
       <div class="bar" style="margin-bottom:0"><div class="t"><strong>pass^k</strong><small>All k succeed (multi-step / customer-facing)</small><span class="n" id="pak">—</span></div><div class="meter b"><i id="pakb"></i></div></div>
+    </div>
+
+    <div id="pkEmp" class="hidden">
+      <div class="row2">
+        <div class="field"><label for="empC">Passes (c)</label><input id="empC" type="number" min="0" step="1" value="4"></div>
+        <div class="field"><label for="empN">Sampled runs (n)</label><input id="empN" type="number" min="1" step="1" value="5"></div>
+      </div>
+      <div class="field"><label for="empK">Target reliability horizon (k runs)</label><input id="empK" type="number" min="1" step="1" value="3"></div>
+      <div class="bar"><div class="t"><strong>Unbiased pass^k</strong><small>τ-bench C(c,k)/C(n,k) (exact when k ≤ n)</small><span class="n" id="empUnb">—</span></div><div class="meter b"><i id="empUnbb"></i></div></div>
+      <div class="bar" style="margin-bottom:0"><div class="t"><strong>Conservative pass^k</strong><small>(Wilson lower bound)^k vs plug-in (c/n)^k</small><span class="n" id="empLow">—</span></div><div class="meter"><i id="empLowb"></i></div></div>
+      <div class="note-line" id="empNote">Plug-in (c/n)^k: —</div>
     </div>
 
     <div id="pkRev" class="hidden">
@@ -357,7 +369,7 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
     var q=new URLSearchParams({
       m:mode,mt:method,pk:pkM,k:$("k").value,n:$("n").value,t:$("tg").value,z:Z.toFixed(2),
       k1:$("k1").value,n1:$("n1").value,k2:$("k2").value,n2:$("n2").value,
-      p:$("p").value,kk:$("kk").value,et:$("e2eTarget").value,rs:$("revSteps").value,vs:$("varSteps").value,
+      p:$("p").value,kk:$("kk").value,ec:$("empC").value,en:$("empN").value,ek:$("empK").value,et:$("e2eTarget").value,rs:$("revSteps").value,vs:$("varSteps").value,
       hw:$("hw").value,cost:$("cost").value,p1:$("p1").value,p2:$("p2").value
     });
     if(window.history&&window.history.replaceState){window.history.replaceState(null,"","#"+q.toString())}
@@ -444,6 +456,20 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
       var a=1-Math.pow(1-p,k),b=Math.pow(p,k);
       $("pat").textContent=pct(a);$("pak").textContent=pct(b);
       $("patb").style.width=a*100+"%";$("pakb").style.width=b*100+"%";
+    }else if(pkM==="emp"){
+      var en=Math.round(num("empN",1,1e5)),ec=Math.round(num("empC",0,isFinite(en)?en:0)),ek=Math.round(num("empK",1,1e4));
+      if(!isFinite(en)||!isFinite(ec)||!isFinite(ek))return;
+      var plug=Math.pow(ec/en,ek),wlo=Math.pow(wilson(ec,en,Z).lo,ek);
+      $("empLow").textContent=pct(wlo);$("empLowb").style.width=wlo*100+"%";
+      if(ek<=en){
+        var unb=ec<ek?0:1;
+        if(ec>=ek){for(var i=0;i<ek;i++)unb*=(ec-i)/(en-i)}
+        $("empUnb").textContent=pct(unb);$("empUnbb").style.width=unb*100+"%";
+        $("empNote").textContent="Plug-in (c/n)^k = "+pct(plug)+" · Unbiased pass@"+ek+" = "+(en-ec<ek?"100.0%":pct(1-(function(){var f=1;for(var j=0;j<ek;j++)f*=(en-ec-j)/(en-j);return f})()));
+      }else{
+        $("empUnb").textContent="n < k";$("empUnbb").style.width="0%";
+        $("empNote").textContent="Unbiased C(c,k)/C(n,k) requires n ≥ k. Extrapolated plug-in (c/n)^k = "+pct(plug)+".";
+      }
     }else if(pkM==="rev"){
       var et=num("e2eTarget",1,99.9)/100,rs=Math.round(num("revSteps",1,50));
       if(!isFinite(et)||!isFinite(rs))return;
@@ -544,6 +570,7 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
       Array.prototype.forEach.call($("pkMode").children,function(x){x.classList.remove("on")});
       b.classList.add("on");pkM=b.dataset.pk;
       $("pkFwd").classList.toggle("hidden",pkM!=="fwd");
+      $("pkEmp").classList.toggle("hidden",pkM!=="emp");
       $("pkRev").classList.toggle("hidden",pkM!=="rev");
       $("pkVar").classList.toggle("hidden",pkM!=="var");
       pk();
@@ -554,7 +581,7 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
     b.onclick=function(){
       Array.prototype.forEach.call($("conf").children,function(x){x.classList.remove("on")});
       b.classList.add("on");Z=parseFloat(b.dataset.z);$("zl").textContent="z = "+Z.toFixed(2);
-      gate();plan();
+      gate();pk();plan();
     };
   });
 
@@ -570,7 +597,7 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
   $("copyLinkBtn").onclick=function(){copyText($("copyLinkBtn"),window.location.href,"Copy Shareable Link")};
 
   ["k","n","tg","k1","n1","k2","n2"].forEach(function(i){$(i).addEventListener("input",gate)});
-  ["p","kk","e2eTarget","revSteps","varSteps"].forEach(function(i){$(i).addEventListener("input",pk)});
+  ["p","kk","empC","empN","empK","e2eTarget","revSteps","varSteps"].forEach(function(i){$(i).addEventListener("input",pk)});
   ["hw","cost","p1","p2"].forEach(function(i){$(i).addEventListener("input",plan)});
 
   // Restore from URL hash or query
@@ -578,14 +605,15 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
   if(rawHash){
     var sp=new URLSearchParams(rawHash);
     [["k","k"],["n","n"],["tg","t"],["k1","k1"],["n1","n1"],["k2","k2"],["n2","n2"],
-     ["p","p"],["kk","kk"],["e2eTarget","et"],["revSteps","rs"],["varSteps","vs"],
+     ["p","p"],["kk","kk"],["empC","ec"],["empN","en"],["empK","ek"],["e2eTarget","et"],["revSteps","rs"],["varSteps","vs"],
      ["hw","hw"],["cost","cost"],["p1","p1"],["p2","p2"]].forEach(function(pair){
       var v=sp.get(pair[1]);if(v!==null)$(pair[0]).value=v;
     });
     if(sp.get("m")==="compare")$("gateMode").children[1].click();
     if(sp.get("mt")==="cp")$("methodSeg").children[1].click();
-    if(sp.get("pk")==="rev")$("pkMode").children[1].click();
-    if(sp.get("pk")==="var")$("pkMode").children[2].click();
+    if(sp.get("pk")==="emp")$("pkMode").children[1].click();
+    if(sp.get("pk")==="rev")$("pkMode").children[2].click();
+    if(sp.get("pk")==="var")$("pkMode").children[3].click();
     if(sp.get("z")){
       Array.prototype.forEach.call($("conf").children,function(b){
         if(Math.abs(parseFloat(b.dataset.z)-parseFloat(sp.get("z")))<0.02)b.click();

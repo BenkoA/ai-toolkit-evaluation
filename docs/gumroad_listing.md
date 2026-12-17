@@ -17,7 +17,7 @@ agent-testing-kit
 
 ### Summary (Short pitch shown in the sidebar / checkout card — max ~200 chars)
 ```
-Stop testing AI agents like static chatbots. Catch silent 200 OK failures, prevent duplicate-write retries, verify multi-step tool trajectories, and gate CI with statistical confidence.
+Stop testing AI agents like static chatbots. Attribute failures across tools/RAG/prompts, import OTel/Langfuse/LangSmith traces, calibrate judges, and gate CI on pass^k & Wilson CIs.
 ```
 
 ### Call to Action Button
@@ -33,39 +33,46 @@ When a multi-step AI agent breaks, it fails politely, grammatically, and silentl
 - A tool returns **200 OK with an empty `[]` payload**—and the agent confidently hallucinates an answer built on nothing.
 - A write tool **times out on the client** after the server already processed it—so the agent retries and creates **two orders for one intent**.
 - A reasoning model **burns its entire token budget thinking** and returns empty text (`finish_reason: "length"`).
-- Your eval passes **1 out of 1** in CI—yet a 70% reliable agent still passes on the first try 70% of the time.
+- Your eval passes **1 out of 1** in CI—yet an 80% reliable agent drops to **51% `pass^3` consistency** across repeated customer runs.
+- Your eval score drops 12%—and nobody knows whether to fix the **prompt, retrieval index, tool contract, or model**.
 
-**The Production Agent Testing Kit** gives you both the practitioner playbook and the drop-in TypeScript harness to catch these failures before your users do.
+**The Production Agent Testing Kit** gives you both the practitioner playbook and the zero-bloat TypeScript harness (`zod`-only runtime, Vitest-ready) to catch, attribute, and gate these failures before your users do.
 
 ---
 
 ### What's Inside
 
-#### 1. The Playbook (PDF)
-- **Why agents break differently:** The 5 silent failure modes in tool-calling loops.
-- **Designing test cases:** How to bootstrap from real failures instead of useless synthetic happy paths.
-- **The statistics of "does it work?":** Wilson score confidence intervals, `pass@k` vs. `pass^k`, the 3+2 flaky-task rule, and why a single green run proves almost nothing.
-- **Trajectory testing:** Verifying the decision graph, intermediate tool statuses (`ok`, `empty`, `error`, `unknown`), and read-back-after-write invariants.
-- **CI/CD & cost control:** Tiered PR checks ($0 deterministic assertions in < 1s) vs. nightly probabilistic runs.
+#### 1. The Playbook & Interactive Statistical Calculator
+- **Why agents break differently:** The 5 silent failure modes in tool-calling loops and side-effecting workflows.
+- **Dataset-first bootstrapping:** Turning real production incidents and traces into PII-redacted golden sets (with deterministic `dev` vs. `heldout` splits to catch prompt overfitting).
+- **The statistics of "does it work?":** Wilson score confidence intervals, unbiased $\tau$-bench `pass^k` vs. `pass@k`, paired A/B McNemar tests, sequential `3-or-N` early stopping, and the interactive `wilson-calculator.html` planner.
+- **Trajectory, state & fault-injection testing:** Verifying intermediate tool contracts (`ok`, `empty`, `error`, `unknown`), database state diffs, and idempotent retries under injected timeouts/rate-limits.
+- **Calibrated `$0`-first tiered grading:** Why raw LLM-judge agreement lies, how to short-circuit `$0` deterministic gates first, and how to calibrate judges with Dual-QA Cohen's $\kappa$ and bias diagnostics.
 
-#### 2. The TypeScript Trajectory Eval Harness (Tier 2 & 3)
-Zero-bloat, Vitest + Zod starter kit ready to drop into your repo:
-- `assertFollowedTrajectory()` — Exact or subsequence tool-path checks + `maxSteps` loop ceiling.
-- `assertNoSilentEmptySuccess()` — Catches `200 OK` empty/error payloads when the agent still claims success.
-- `assertReadBackAfterWrite()` & `assertWriteIdempotency()` — Blocks unsafe ghost retries on timed-out mutations.
-- `assertValidToolSchemas()` — Strict Zod validation on intermediate tool arguments.
-- `assertNoEmptyFinishReason()` — Catches reasoning-model token exhaustion.
-- `wilsonScoreInterval()` & `evaluateMultiRun()` — Gate releases on the 95% Wilson lower bound, not luck.
-- `captureAgentFailure()` — **1-click "Failure-to-Test" middleware** that serializes broken production traces into Git-ready regression JSON files.
-- **Collaborative Curation Parser** — Let PMs and QA add golden cases in `golden_cases.md` or `golden_cases.csv` (Google Sheets) and run them straight in Vitest.
-- **GitHub Actions CI Recipe** — Pre-configured workflow for fast PR gating.
+#### 2. The TypeScript Trajectory & Statistical Eval Harness (Tier 2 & 3)
+Zero-bloat TypeScript package (`zod` is the only runtime dependency) with clean subpath exports (`/assertions`, `/stats`, `/faults`, `/pipeline`, `/compare`, `/adapters`, `/judge`, `/report`):
+- **Trajectory & State Assertions (`assertions`, `harness`, `faults`):**
+  - `assertFollowedTrajectory()`, `assertNoSilentEmptySuccess()`, `assertReadBackAfterWrite()`, `assertWriteIdempotency()`, `assertValidToolSchemas()`, `assertNoEmptyFinishReason()`.
+  - `FaultInjector` (`timeout_after_commit`, `empty_result`, `malformed_result`, `rate_limited`, `expired_credential`), `FakeRecordStore`, `SideEffectLedger`, and stratified mutation testing (`evaluateStratifiedMutationSuite`) to *test your tests*.
+- **Actionable Root-Cause Attribution (`attributeFailure`, `report`):**
+  - Automatically buckets every failed run into **`retrieval_context`**, **`tool_contract`**, **`trajectory_loop`**, **`model_truncation`**, **`guardrail_budget`**, or **`rubric_or_prompt`** with concrete next-fix guidance in HTML, Markdown, JSON, and JUnit XML reports.
+- **Observability Trace-to-Test Importers (`adapters`, `pipeline`):**
+  - `fromOtelTrace()`, `fromLangfuseTrace()`, and `fromLangSmithRun()` convert production traces into PII-redacted `Trace` fixtures (`redactTrace`, `scanForPii`) and draft quarantined `TestCase`s via `draftCaseFromTrace()` & `captureAgentFailure()`.
+- **`$0`-First Tiered Grader & Judge Calibration (`tiered-grader`, `judge`):**
+  - `evaluateTiered()` cascades `$0` trace/state → `$0` schema/pattern/PII → `cheap_judge` → `strong_judge`, skipping LLM judge spend whenever deterministic checks fail.
+  - Built-in anti-self-preference check (`validateGraderIndependence`), blind Dual-QA HTML labelling UI (`prepare-qa-labelling.ts`), chance-corrected Cohen's $\kappa$ ceiling calibration (`calibrateJudgeWithDualQa`), plus **verbosity correlation**, **format-perturbation**, and **pairwise position-swap** bias checks.
+- **Statistical Release Gates & Drift Detection (`stats`, `compare`, `history-and-budgeting`):**
+  - `releaseGate()`, `comparePaired()` (paired bootstrap + exact McNemar), unbiased `passToTheK()` / `suitePassToTheK()`, `overfitSignal()` (`dev` vs. `heldout` gap), `RunBudget` spend/step caps, change-impact test selection (`--changed-only`), and nightly `detectProviderDrift()`.
+- **Collaborative PM/QA Curation & CI Recipes:**
+  - Edit golden cases in `golden_cases.csv` (Google Sheets / Excel) synced to `golden_cases.md`, plus pre-wired `ci:pr` and `ci:nightly` scripts (`--enforce-gate`).
 
 ---
 
 ### Who This Is For
-- Full-stack & AI engineers shipping multi-step agents with external tool calls (DB writes, APIs, RAG).
-- Tech leads tired of "prompt regression whack-a-mole" and slow, expensive LLM-as-a-judge CI suites.
-- Teams bridging developers (TypeScript assertions) with PMs/QA (Markdown/CSV golden sets).
+- Full-stack & AI engineers shipping multi-step agents with external tool calls (DB writes, payment/support APIs, RAG).
+- Teams that already have tracing (OpenTelemetry, Langfuse, LangSmith) and need a local, zero-lock-in CI merge gate that turns real failures into regression tests.
+- Tech leads tired of "prompt regression whack-a-mole," uncalibrated LLM judges, and flaky 1-run evals.
+- Cross-functional teams bridging Engineering (TypeScript/Vitest contracts) with PM & QA (CSV/Markdown golden sets + blind Dual-QA judge calibration).
 
 ### Who This Is NOT For
 - People looking for a generic "100 ChatGPT prompts" PDF.
@@ -78,13 +85,14 @@ Zero-bloat, Vitest + Zod starter kit ready to drop into your repo:
 
 | Version Name | Launch Price | Regular Price | What They Get |
 |---|---|---|---|
-| **Tier 1: The Playbook** | **$39** | $49 | Full Practitioner PDF Playbook + 10-Point Pre-Flight Checklist + Sample-Size Cheat Sheet |
-| **Tier 2: Complete Starter Kit** *(Default / Recommended)* | **$79** | $99 | Everything in Tier 1 + Full TypeScript Trajectory Harness (`src/`, `tests/`, `test_cases/`, GitHub Actions CI workflow) |
-| **Tier 3: Team & Commercial Bundle** | **$129** | $149 | Everything in Tier 1 & 2 + Commercial Multi-Seat License + PM/QA Collaborative Curation Templates (`golden_cases.md`/`.csv`) + Priority Q&A |
+| **Tier 1: The Playbook & Calculator** | **$39** | $49 | Full Practitioner PDF Playbook + Interactive `wilson-calculator.html` (`pass^k` & Sample-Size Planner) + 10-Point Pre-Flight Checklist |
+| **Tier 2: Complete Starter Kit** *(Default / Recommended)* | **$79** | $99 | Everything in Tier 1 + Full TypeScript Eval Harness (`src/`, `tests/`, `scripts/`, OTel/Langfuse/LangSmith importers, failure-layer attribution, tiered grader, judge calibration & bias checks, PR/Nightly CI gates) |
+| **Tier 3: Team & Commercial Bundle** | **$129** | $149 | Everything in Tier 1 & 2 + Commercial Multi-Seat License + PM/QA Golden Curation Workflow (`golden_cases.csv`/`.md` + Dual-QA Judge Labelling UI) + Priority Q&A |
+| **Optional Add-On: Live Team Trace-to-CI Workshop** | **$1,500** | $2,500 | Everything in Tier 3 + 2-hour live engineering workshop converting 15–20 of your real production traces into a calibrated, merge-gated CI regression suite |
 
 ### Category & Tags (Discoverability)
 - **Category:** Software Development / Programming
-- **Tags:** `ai-agents`, `llm-evals`, `typescript`, `testing`, `vitest`, `ai-engineering`
+- **Tags:** `ai-agents`, `llm-evals`, `typescript`, `testing`, `vitest`, `opentelemetry`, `ai-engineering`
 
 ### Receipt / Post-Purchase Message
 ```
@@ -92,10 +100,11 @@ Thanks for grabbing The Production Agent Testing Kit!
 
 Quickstart (5 minutes):
 1. Unzip the starter-kit folder (if you grabbed Tier 2 or 3).
-2. Run: `npm install && npm test`
-3. Start with `test_cases/golden_cases.md` to add your first 5 failure-driven scenarios.
+2. Run: `npm install && npm run ci:pr`
+3. Open `reports/eval-report.html` and `tools/wilson-calculator.html` in your browser.
+4. Import your first real traces with `fromOtelTrace` / `fromLangfuseTrace` / `fromLangSmithRun` or add cases in `test_cases/golden_cases.csv` (`npm run golden:sync`).
 
-Hit reply to this email anytime if you run into a tricky agent failure mode—I read every message.
+Hit reply to this email anytime if you run into a tricky agent failure mode or want to book a live Trace-to-CI team workshop—I read every message.
 ```
 
 ---
