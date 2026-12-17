@@ -548,9 +548,6 @@ export async function calibrateJudge(
       cachedCount,
       liveCount,
     },
-    ...(verbositySamples.length >= 3
-      ? { verbosityBias: checkJudgeVerbosityBias(verbositySamples) }
-      : {}),
   };
 }
 
