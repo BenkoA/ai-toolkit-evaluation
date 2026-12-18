@@ -23,6 +23,30 @@ export * from './language-detect.js';
 export * from './tiered-grader.js';
 export * from './history-and-budgeting.js';
 export * from './external-mutations.js';
+export * from './rag-assertions.js';
+export * from './framework-wrappers.js';
+export * from './pr-diff.js';
+export {
+  createClarificationPersona,
+  createPolicyPusherPersona,
+  createMidFlightChangePersona,
+  createLlmSimulatedUserPersona,
+  runSimulatedDialogue,
+  type DialogueTurn,
+  type SimulatedUserContext,
+  type SimulatedUserPersona,
+  type DialogueAgentInput,
+  type DialogueAgentOutput,
+  type DialogueAgent,
+  type SimulatedDialogueStopReason,
+  type RunSimulatedDialogueOptions,
+  type SimulatedDialogueResult,
+  type ClarificationPersonaOptions,
+  type PolicyPusherPersonaOptions,
+  type MidFlightChangePersonaOptions,
+  type LlmSimulatedUserPersonaOptions,
+} from './simulator.js';
+export { CLI_VERSION, runCli, type CliIo } from './cli.js';
 
 // Namespace exports for schemas and harness + direct root exports with clear aliases
 // for the 4 type names that overlap with v1 (FinishReason, ToolCallEvent, ModelTurnEvent, RecorderOptions).

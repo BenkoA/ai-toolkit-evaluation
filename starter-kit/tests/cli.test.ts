@@ -1,0 +1,429 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { CLI_VERSION, runCli } from "../src/cli.js";
+
+function createTestIo() {
+  const logs: string[] = [];
+  const errors: string[] = [];
+  return {
+    io: {
+      log: (s: string) => logs.push(s),
+      error: (s: string) => errors.push(s),
+    },
+    logs,
+    errors,
+    stdout: () => logs.join("\n"),
+    stderr: () => errors.join("\n"),
+  };
+}
+
+describe("agent-eval CLI", () => {
+  const tempDirs: string[] = [];
+
+  function makeTempDir(): string {
+    const dir = mkdtempSync(join(tmpdir(), "agent-eval-cli-test-"));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe("help & version", () => {
+    it.each([
+      { argv: ["--help"] },
+      { argv: ["-h"] },
+      { argv: ["help"] },
+      { argv: [] },
+    ])("prints usage guide for $argv and returns 0", async ({ argv }) => {
+      const t = createTestIo();
+      const code = await runCli(argv, makeTempDir(), t.io);
+      expect(code).toBe(0);
+      expect(t.stdout()).toContain("agent-eval");
+      expect(t.stdout()).toContain("init");
+      expect(t.stdout()).toContain("import-trace");
+      expect(t.stdout()).toContain("bias-check");
+      expect(t.stderr()).toBe("");
+    });
+
+    it.each([
+      { argv: ["--version"] },
+      { argv: ["-v"] },
+    ])("prints version for $argv and returns 0", async ({ argv }) => {
+      const t = createTestIo();
+      const code = await runCli(argv, makeTempDir(), t.io);
+      expect(code).toBe(0);
+      expect(t.stdout().trim()).toBe(CLI_VERSION);
+      expect(t.stdout().trim()).toBe("0.1.0");
+    });
+
+    it("returns exit code 1 on unknown command", async () => {
+      const t = createTestIo();
+      const code = await runCli(["unknown-cmd"], makeTempDir(), t.io);
+      expect(code).toBe(1);
+      expect(t.stderr()).toContain('unknown command "unknown-cmd"');
+    });
+  });
+
+  describe("init", () => {
+    it("scaffolds all 3 starter files, is idempotent without --force, and overwrites with --force", async () => {
+      const cwd = makeTempDir();
+      const t1 = createTestIo();
+
+      const code1 = await runCli(["init", "--dir=."], cwd, t1.io);
+      expect(code1).toBe(0);
+
+      const evalTestPath = join(cwd, "evals/agent.eval.test.ts");
+      const csvPath = join(cwd, "test_cases/golden_cases.csv");
+      const workflowPath = join(cwd, ".github/workflows/agent-eval.yml");
+
+      expect(existsSync(evalTestPath)).toBe(true);
+      expect(existsSync(csvPath)).toBe(true);
+      expect(existsSync(workflowPath)).toBe(true);
+
+      const evalTestContent = readFileSync(evalTestPath, "utf8");
+      expect(evalTestContent).toContain("TraceRecorder");
+      expect(evalTestContent).toContain("FaultInjector");
+      expect(evalTestContent).toContain("evaluateTraceAssertions");
+
+      const csvLines = readFileSync(csvPath, "utf8").trim().split("\n");
+      expect(csvLines[0]).toBe(
+        "id,category,severity,status,seed_id,input,expected_trajectory,max_steps,critical_tools,notes",
+      );
+      expect(csvLines).toHaveLength(4); // header + 3 starter rows
+
+      const workflowContent = readFileSync(workflowPath, "utf8");
+      expect(workflowContent).toContain("pull_request:");
+      expect(workflowContent).toContain("schedule:");
+      expect(workflowContent).toContain("npm run ci:pr");
+      expect(workflowContent).toContain("GITHUB_STEP_SUMMARY");
+
+      // Modify one file and verify init without --force skips it
+      writeFileSync(evalTestPath, "// custom user edit\n", "utf8");
+      const t2 = createTestIo();
+      const code2 = await runCli(["init"], cwd, t2.io);
+      expect(code2).toBe(0);
+      expect(t2.stdout()).toContain("skipped (exists): evals/agent.eval.test.ts");
+      expect(readFileSync(evalTestPath, "utf8")).toBe("// custom user edit\n");
+
+      // Re-run with --force and verify overwrite
+      const t3 = createTestIo();
+      const code3 = await runCli(["init", "--force"], cwd, t3.io);
+      expect(code3).toBe(0);
+      expect(t3.stdout()).toContain("overwrote: evals/agent.eval.test.ts");
+      expect(readFileSync(evalTestPath, "utf8")).toContain("TraceRecorder");
+    });
+
+    it("supports scaffolding into a custom --dir subdirectory", async () => {
+      const cwd = makeTempDir();
+      const t = createTestIo();
+      const code = await runCli(["init", "--dir=my-evals"], cwd, t.io);
+      expect(code).toBe(0);
+      expect(existsSync(join(cwd, "my-evals/evals/agent.eval.test.ts"))).toBe(true);
+      expect(existsSync(join(cwd, "my-evals/test_cases/golden_cases.csv"))).toBe(true);
+      expect(existsSync(join(cwd, "my-evals/.github/workflows/agent-eval.yml"))).toBe(true);
+    });
+  });
+
+  describe("import-trace", () => {
+    it("imports an OpenTelemetry trace, auto-redacts PII, and writes default regression-draft file", async () => {
+      const cwd = makeTempDir();
+      const inputPath = join(cwd, "otel-incident.json");
+      writeFileSync(
+        inputPath,
+        JSON.stringify({
+          traceId: "otel_cli_01",
+          spans: [
+            {
+              spanId: "sp1",
+              name: "chat gpt-4o-mini",
+              startTime: "2026-12-01T12:00:00.000Z",
+              endTime: "2026-12-01T12:00:00.200Z",
+              attributes: {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.request.model": "gpt-4o-mini",
+                "gen_ai.input.messages": JSON.stringify([
+                  { role: "user", content: "Refund order ORD-777 for alice@example.com" },
+                ]),
+                "gen_ai.output.messages": JSON.stringify([
+                  { role: "assistant", content: "Calling issue_refund now." },
+                ]),
+                "gen_ai.usage.input_tokens": 50,
+                "gen_ai.usage.output_tokens": 12,
+              },
+            },
+            {
+              spanId: "sp2",
+              parentSpanId: "sp1",
+              name: "execute_tool issue_refund",
+              startTime: "2026-12-01T12:00:00.210Z",
+              endTime: "2026-12-01T12:00:00.290Z",
+              attributes: {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "issue_refund",
+                "gen_ai.tool.idempotency_key": "idem-ord-777",
+                "gen_ai.tool.call.arguments": '{"orderId":"ORD-777"}',
+                "gen_ai.tool.call.result": '{"refunded":true}',
+              },
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      const t = createTestIo();
+      const code = await runCli(
+        [
+          "import-trace",
+          "otel-incident.json",
+          "--format=otel",
+          "--case-id=TC-OTEL-99",
+          "--write-tools=issue_refund",
+          "--added-by=alice",
+        ],
+        cwd,
+        t.io,
+      );
+
+      expect(code).toBe(0);
+      const outPath = join(cwd, "otel-incident.regression-draft.json");
+      expect(existsSync(outPath)).toBe(true);
+
+      const rawOut = readFileSync(outPath, "utf8");
+      expect(rawOut).not.toContain("alice@example.com");
+
+      const parsed = JSON.parse(rawOut);
+      expect(parsed.trace.redaction.applied).toBe(true);
+      expect(parsed.draft.testCase.id).toBe("TC-OTEL-99");
+      expect(parsed.draft.testCase.status).toBe("quarantined");
+      expect(parsed.draft.testCase.owner).toBe("alice");
+      expect(Array.isArray(parsed.draft.needsHuman)).toBe(true);
+      expect(parsed.draft.needsHuman.length).toBeGreaterThan(0);
+
+      const toolEvent = parsed.trace.events.find((e: { type: string }) => e.type === "tool_call");
+      expect(toolEvent.sideEffect).toBe("write");
+    });
+
+    it("imports a Langfuse trace and writes to --out", async () => {
+      const cwd = makeTempDir();
+      writeFileSync(
+        join(cwd, "langfuse.json"),
+        JSON.stringify({
+          id: "lf_trace_01",
+          timestamp: "2026-12-02T10:00:00.000Z",
+          input: [{ role: "user", content: "Check order ORD-123" }],
+          output: [{ role: "assistant", content: "Order ORD-123 is shipped." }],
+          observations: [
+            {
+              id: "obs_1",
+              type: "SPAN",
+              name: "lookup_order",
+              startTime: "2026-12-02T10:00:00.050Z",
+              endTime: "2026-12-02T10:00:00.120Z",
+              input: { orderId: "ORD-123" },
+              output: { status: "shipped" },
+            },
+            {
+              id: "obs_2",
+              type: "GENERATION",
+              name: "reply",
+              model: "gpt-4o-mini",
+              startTime: "2026-12-02T10:00:00.150Z",
+              endTime: "2026-12-02T10:00:00.300Z",
+              output: "Order ORD-123 is shipped.",
+              usage: { input: 40, output: 10 },
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      const t = createTestIo();
+      const code = await runCli(
+        ["import-trace", "langfuse.json", "--format=langfuse", "--out=drafts/lf-draft.json"],
+        cwd,
+        t.io,
+      );
+
+      expect(code).toBe(0);
+      const outPath = join(cwd, "drafts/lf-draft.json");
+      expect(existsSync(outPath)).toBe(true);
+
+      const parsed = JSON.parse(readFileSync(outPath, "utf8"));
+      expect(parsed.trace.traceId).toBe("lf_trace_01");
+      expect(parsed.draft.testCase.status).toBe("quarantined");
+      expect(parsed.draft.testCase.id).toBe("TC-IMPORT-langfuse");
+    });
+
+    it("imports a LangSmith run tree and prints JSON to stdout when --stdout is passed", async () => {
+      const cwd = makeTempDir();
+      writeFileSync(
+        join(cwd, "langsmith.json"),
+        JSON.stringify({
+          id: "ls_root_1",
+          trace_id: "ls_trace_01",
+          name: "agent_chain",
+          run_type: "chain",
+          start_time: "2026-12-03T08:00:00.000Z",
+          end_time: "2026-12-03T08:00:01.000Z",
+          inputs: { input: "Find invoice INV-500" },
+          outputs: { output: "Found invoice INV-500 for $42." },
+          child_runs: [
+            {
+              id: "ls_tool_1",
+              trace_id: "ls_trace_01",
+              name: "get_invoice",
+              run_type: "tool",
+              start_time: "2026-12-03T08:00:00.100Z",
+              end_time: "2026-12-03T08:00:00.250Z",
+              inputs: { invoiceId: "INV-500" },
+              outputs: { total: 42 },
+            },
+            {
+              id: "ls_llm_1",
+              trace_id: "ls_trace_01",
+              name: "ChatOpenAI",
+              run_type: "llm",
+              start_time: "2026-12-03T08:00:00.300Z",
+              end_time: "2026-12-03T08:00:00.700Z",
+              extra: { invocation_params: { model: "gpt-4o-mini" } },
+              outputs: { text: "Found invoice INV-500 for $42." },
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      const t = createTestIo();
+      const code = await runCli(
+        ["import-trace", "langsmith.json", "--format=langsmith", "--stdout"],
+        cwd,
+        t.io,
+      );
+
+      expect(code).toBe(0);
+      expect(existsSync(join(cwd, "langsmith.regression-draft.json"))).toBe(false);
+
+      const parsed = JSON.parse(t.stdout());
+      expect(parsed.trace.traceId).toBe("ls_trace_01");
+      expect(parsed.draft.testCase.status).toBe("quarantined");
+      expect(parsed.draft.needsHuman.length).toBeGreaterThan(0);
+    });
+
+    it("fails with exit code 1 when format is invalid, input is missing, or trace fails validation", async () => {
+      const cwd = makeTempDir();
+      const t1 = createTestIo();
+      expect(await runCli(["import-trace", "missing.json", "--format=unknown"], cwd, t1.io)).toBe(1);
+      expect(t1.stderr()).toContain("--format must be one of");
+
+      const t2 = createTestIo();
+      expect(await runCli(["import-trace", "missing.json", "--format=otel"], cwd, t2.io)).toBe(1);
+      expect(t2.stderr()).toContain("input file not found");
+
+      // Write tool without idempotencyKey fails validateTrace
+      writeFileSync(
+        join(cwd, "invalid-write.json"),
+        JSON.stringify({
+          traceId: "otel_bad_write",
+          spans: [
+            {
+              spanId: "sp1",
+              name: "execute_tool issue_refund",
+              startTime: "2026-12-01T12:00:00.000Z",
+              endTime: "2026-12-01T12:00:00.100Z",
+              attributes: {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "issue_refund",
+                "gen_ai.tool.call.arguments": '{"orderId":"ORD-1"}',
+                "gen_ai.tool.call.result": '{"ok":true}',
+              },
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const t3 = createTestIo();
+      expect(
+        await runCli(
+          ["import-trace", "invalid-write.json", "--format=otel", "--write-tools=issue_refund"],
+          cwd,
+          t3.io,
+        ),
+      ).toBe(1);
+      expect(t3.stderr()).toContain("failed schema validation");
+    });
+  });
+
+  describe("bias-check", () => {
+    it("returns exit code 0 for an unbiased judge (raw array JSON)", async () => {
+      const cwd = makeTempDir();
+      writeFileSync(
+        join(cwd, "clean-items.json"),
+        JSON.stringify([
+          { id: "1", outputText: "Order confirmed.", score: 0.9, humanPassed: true },
+          { id: "2", outputText: "Your order has been confirmed and will ship tomorrow.", score: 0.85, humanPassed: true },
+          { id: "3", outputText: "Order confirmed with tracking number TRK-991029384756 and full receipt details attached.", score: 0.9, humanPassed: true },
+          { id: "4", outputText: "No.", score: 0.15, humanPassed: false },
+          { id: "5", outputText: "Unfortunately we could not process your request due to an invalid SKU.", score: 0.2, humanPassed: false },
+          { id: "6", outputText: "We attempted to look up the item across every warehouse but found nothing and cannot proceed right now.", score: 0.15, humanPassed: false },
+        ]),
+        "utf8",
+      );
+
+      const t = createTestIo();
+      const code = await runCli(["bias-check", "clean-items.json"], cwd, t.io);
+      expect(code).toBe(0);
+      expect(t.stdout()).toContain("PASS");
+      expect(t.stdout()).toContain("Pearson r");
+      expect(t.stdout()).toContain("Spearman rho");
+      expect(t.stdout()).toContain("Within-stratum rho");
+    });
+
+    it("returns exit code 1 for a verbosity-biased judge ({ items } wrapper JSON)", async () => {
+      const cwd = makeTempDir();
+      writeFileSync(
+        join(cwd, "biased-items.json"),
+        JSON.stringify({
+          items: [
+            { id: "1", outputText: "Short.", score: 0.1, humanPassed: false },
+            { id: "2", outputText: "A slightly longer bluffing answer.", score: 0.35, humanPassed: false },
+            { id: "3", outputText: "An even longer verbose explanation that adds lots of filler words without fixing the mistake.", score: 0.65, humanPassed: false },
+            { id: "4", outputText: "An extraordinarily long, rambling, overly detailed response padded with repetitive caveats, apologies, and unnecessary commentary that still gets the answer wrong.", score: 0.95, humanPassed: false },
+          ],
+        }),
+        "utf8",
+      );
+
+      const t = createTestIo();
+      const code = await runCli(
+        ["bias-check", "biased-items.json", "--max-verbosity-corr=0.35"],
+        cwd,
+        t.io,
+      );
+      expect(code).toBe(1);
+      expect(t.stdout()).toContain("FAIL");
+      expect(t.stdout()).toContain("Pearson r");
+      expect(t.stdout()).toContain("Spearman rho");
+      expect(t.stdout()).toContain("Within-stratum rho");
+    });
+
+    it("returns exit code 1 on invalid --max-verbosity-corr threshold", async () => {
+      const cwd = makeTempDir();
+      writeFileSync(join(cwd, "items.json"), "[]", "utf8");
+      const t = createTestIo();
+      const code = await runCli(
+        ["bias-check", "items.json", "--max-verbosity-corr=1.5"],
+        cwd,
+        t.io,
+      );
+      expect(code).toBe(1);
+      expect(t.stderr()).toContain("--max-verbosity-corr");
+    });
+  });
+});

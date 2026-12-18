@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AgentRecordingStore,
@@ -15,6 +15,7 @@ import {
   assignSplit,
   buildSuiteReport,
   classifyReferenceAgentClaimsSuccess,
+  compareReports,
   computeComponentHash,
   createFetchJudgeTransport,
   createGeminiCarbonReferenceAgent,
@@ -28,6 +29,7 @@ import {
   redactTrace,
   renderJUnitXml,
   renderMarkdownSummary,
+  renderPrDiffCommentMarkdown,
   renderQaLabellingHtml,
   renderReportHtml,
   renderReportJson,
@@ -47,6 +49,7 @@ import type {
   FaultSpec,
   JudgeCalibrationManifest,
   OutputAssertion,
+  PrRegressionDiffReport,
   Priority,
   ProviderDriftReport,
   QaLabellingQueueFile,
@@ -76,6 +79,8 @@ export interface ReportCliOptions {
   historyPath?: string;
   noHistoryWrite: boolean;
   includeQuarantined: boolean;
+  baselinePath?: string;
+  prDiffOutPath?: string;
 }
 
 /**
@@ -104,6 +109,8 @@ export function parseReportCliArgs(argv: string[]): ReportCliOptions {
   let historyPath: string | undefined;
   let noHistoryWrite = false;
   let includeQuarantined = false;
+  let baselinePath: string | undefined;
+  let prDiffOutPath: string | undefined;
 
   for (const arg of argv) {
     if (arg === '--mode=nightly' || arg === 'nightly') {
@@ -136,6 +143,10 @@ export function parseReportCliArgs(argv: string[]): ReportCliOptions {
       noHistoryWrite = true;
     } else if (arg === '--include-quarantined') {
       includeQuarantined = true;
+    } else if (arg.startsWith('--baseline=')) {
+      baselinePath = arg.slice('--baseline='.length).trim() || undefined;
+    } else if (arg.startsWith('--pr-diff-out=')) {
+      prDiffOutPath = arg.slice('--pr-diff-out='.length).trim() || undefined;
     }
   }
 
@@ -149,6 +160,8 @@ export function parseReportCliArgs(argv: string[]): ReportCliOptions {
     historyPath,
     noHistoryWrite,
     includeQuarantined,
+    baselinePath,
+    prDiffOutPath,
   };
 }
 
@@ -404,7 +417,15 @@ export async function generateEvalSuiteReport(
   customGoldenRunner?: GoldenCaseRunner,
 ): Promise<{
   report: EvalSuiteReport;
-  filesWritten: { json: string; xml: string; html: string; markdown: string; qaHtml: string };
+  prDiff?: PrRegressionDiffReport;
+  filesWritten: {
+    json: string;
+    xml: string;
+    html: string;
+    markdown: string;
+    qaHtml: string;
+    prDiff?: string;
+  };
 }> {
   const absOutDir = resolve(cwd, options.outDir);
   mkdirSync(absOutDir, { recursive: true });
@@ -1191,27 +1212,51 @@ export async function generateEvalSuiteReport(
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`, 'utf-8');
   }
 
+  let prDiff: PrRegressionDiffReport | undefined;
+  let prDiffPath: string | undefined;
+  if (options.baselinePath) {
+    const absBaselinePath = resolve(cwd, options.baselinePath);
+    if (existsSync(absBaselinePath)) {
+      const baselineReport = JSON.parse(readFileSync(absBaselinePath, 'utf-8')) as EvalSuiteReport;
+      prDiff = compareReports(baselineReport, report);
+      const prDiffMarkdown = renderPrDiffCommentMarkdown(prDiff);
+      prDiffPath = options.prDiffOutPath
+        ? resolve(cwd, options.prDiffOutPath)
+        : resolve(absOutDir, 'pr-diff.md');
+      mkdirSync(dirname(prDiffPath), { recursive: true });
+      writeFileSync(prDiffPath, prDiffMarkdown, 'utf-8');
+      if (process.env.GITHUB_STEP_SUMMARY) {
+        appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${prDiffMarkdown}\n`, 'utf-8');
+      }
+    }
+  }
+
   return {
     report,
+    ...(prDiff ? { prDiff } : {}),
     filesWritten: {
       json: jsonPath,
       xml: xmlPath,
       html: htmlPath,
       markdown: mdPath,
       qaHtml: qaHtmlPath,
+      ...(prDiffPath ? { prDiff: prDiffPath } : {}),
     },
   };
 }
 
 export async function runReportCli(argv: string[], cwd = process.cwd()): Promise<number> {
   const options = parseReportCliArgs(argv);
-  const { report, filesWritten } = await generateEvalSuiteReport(options, cwd);
+  const { report, prDiff, filesWritten } = await generateEvalSuiteReport(options, cwd);
 
   const relHtml = relative(cwd, filesWritten.html) || filesWritten.html;
   const relJson = relative(cwd, filesWritten.json) || filesWritten.json;
   const relXml = relative(cwd, filesWritten.xml) || filesWritten.xml;
   const relMd = relative(cwd, filesWritten.markdown) || filesWritten.markdown;
   const relQaHtml = relative(cwd, filesWritten.qaHtml) || filesWritten.qaHtml;
+  const relPrDiff = filesWritten.prDiff
+    ? relative(cwd, filesWritten.prDiff) || filesWritten.prDiff
+    : undefined;
 
   const evidenceTag =
     report.evidenceMode !== 'real'
@@ -1222,11 +1267,21 @@ export async function runReportCli(argv: string[], cwd = process.cwd()): Promise
     `[report:${options.mode}] Gate Verdict: ${report.gate.verdict}${evidenceTag} | Cases: ${report.totals.cases} | Runs: ${report.totals.passes}/${report.totals.runs} | Suite 95% CI: [${(report.gate.suiteCi.low * 100).toFixed(1)}%, ${(report.gate.suiteCi.high * 100).toFixed(1)}%] (target >= ${(report.gate.target * 100).toFixed(1)}%) | Live Spend: $${report.totals.costUsd.toFixed(4)} | Judge: ${report.totals.judgeCalls} real (${report.totals.simulatedJudgeCalls} simulated, ${report.totals.skippedJudgeCalls} skipped)`,
   );
   console.log(
-    `[report:${options.mode}] Artifacts written: ${relHtml}, ${relJson}, ${relXml}, ${relMd}, ${relQaHtml}`,
+    `[report:${options.mode}] Artifacts written: ${relHtml}, ${relJson}, ${relXml}, ${relMd}, ${relQaHtml}${relPrDiff ? `, ${relPrDiff}` : ''}`,
   );
+  if (prDiff) {
+    console.log(
+      `[report:${options.mode}] PR Diff Verdict: ${prDiff.verdict} | Newly Broken: ${prDiff.newlyBroken.length} | Newly Fixed: ${prDiff.newlyFixed.length} | Blocker Regressions: ${prDiff.blockerRegressions.length}`,
+    );
+  }
 
   if (options.enforceGate && !report.gate.passed) {
     console.error(`[report:${options.mode}] BLOCKED: ${report.gate.reasons.join(' | ')}`);
+    return 1;
+  }
+
+  if (options.enforceGate && prDiff && prDiff.verdict === 'BLOCK') {
+    console.error(`[report:${options.mode}] BLOCKED BY PR DIFF: ${prDiff.reasons.join(' | ')}`);
     return 1;
   }
 

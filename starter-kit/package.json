@@ -6,6 +6,9 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "agent-eval": "./dist/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -66,6 +69,31 @@
       "types": "./dist/entries/judge.d.ts",
       "import": "./dist/entries/judge.js",
       "default": "./dist/entries/judge.js"
+    },
+    "./rag": {
+      "types": "./dist/rag-assertions.d.ts",
+      "import": "./dist/rag-assertions.js",
+      "default": "./dist/rag-assertions.js"
+    },
+    "./wrappers": {
+      "types": "./dist/framework-wrappers.d.ts",
+      "import": "./dist/framework-wrappers.js",
+      "default": "./dist/framework-wrappers.js"
+    },
+    "./simulator": {
+      "types": "./dist/simulator.d.ts",
+      "import": "./dist/simulator.js",
+      "default": "./dist/simulator.js"
+    },
+    "./pr-diff": {
+      "types": "./dist/pr-diff.d.ts",
+      "import": "./dist/pr-diff.js",
+      "default": "./dist/pr-diff.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js",
+      "default": "./dist/cli.js"
     }
   },
   "files": [

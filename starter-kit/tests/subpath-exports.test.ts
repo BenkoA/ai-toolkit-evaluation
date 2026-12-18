@@ -13,9 +13,14 @@ import * as pipelinePkg from 'production-agent-testing-kit/pipeline';
 import * as reportPkg from 'production-agent-testing-kit/report';
 import * as schemasPkg from 'production-agent-testing-kit/schemas';
 import * as statsPkg from 'production-agent-testing-kit/stats';
+import * as ragPkg from 'production-agent-testing-kit/rag';
+import * as wrappersPkg from 'production-agent-testing-kit/wrappers';
+import * as simulatorPkg from 'production-agent-testing-kit/simulator';
+import * as prDiffPkg from 'production-agent-testing-kit/pr-diff';
+import * as cliPkg from 'production-agent-testing-kit/cli';
 
 describe('Package Subpath Exports & v1->v2 Parity', () => {
-  it('resolves all 12 advertised package.json entrypoints with recommended v2 exports', () => {
+  it('resolves all 17 advertised package.json entrypoints with recommended v2 exports', () => {
     expect(typeof rootPkg.evaluateTraceAssertions).toBe('function');
     expect(typeof rootPkg.FaultInjector).toBe('function');
 
@@ -62,6 +67,23 @@ describe('Package Subpath Exports & v1->v2 Parity', () => {
     expect(typeof judgePkg.CachedRubricJudge).toBe('function');
     expect(typeof judgePkg.LlmCassette).toBe('function');
     expect(typeof judgePkg.calibrateJudge).toBe('function');
+
+    expect(typeof ragPkg.evaluateRagAssertions).toBe('function');
+    expect(typeof ragPkg.evaluateCitationsGrounded).toBe('function');
+    expect(typeof assertionsPkg.evaluateRagAssertions).toBe('function');
+
+    expect(typeof wrappersPkg.instrumentVercelAiTools).toBe('function');
+    expect(typeof wrappersPkg.wrapMcpClient).toBe('function');
+    expect(typeof wrappersPkg.createAgentSdkHooks).toBe('function');
+
+    expect(typeof simulatorPkg.runSimulatedDialogue).toBe('function');
+    expect(typeof simulatorPkg.createClarificationPersona).toBe('function');
+
+    expect(typeof prDiffPkg.compareReports).toBe('function');
+    expect(typeof prDiffPkg.renderPrDiffCommentMarkdown).toBe('function');
+
+    expect(typeof cliPkg.runCli).toBe('function');
+    expect(typeof cliPkg.CLI_VERSION).toBe('string');
   });
 
   it('keeps wilsonScoreInterval (v1) numerically aligned with wilson (v2) and preserves v1 error contracts', () => {
@@ -119,6 +141,11 @@ describe('Package Subpath Exports & v1->v2 Parity', () => {
       './adapters',
       './report',
       './judge',
+      './rag',
+      './wrappers',
+      './simulator',
+      './pr-diff',
+      './cli',
     ];
     expect(Object.keys(pkg.exports)).toEqual(expectedSubpaths);
 

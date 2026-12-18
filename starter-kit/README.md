@@ -117,7 +117,7 @@ See **[`docs/API_GUIDE.md`](./docs/API_GUIDE.md)** for the 1-page **Top 15 Expor
 | `production-agent-testing-kit` | Full root barrel (v2 + 100% backward-compatible v1 exports + `runMutationSuite`) |
 | `production-agent-testing-kit/schemas` | `Trace`, `TestCase`, `TraceAssertion`, `validateTrace`, `validateTestCase`, `summarizeTrace` |
 | `production-agent-testing-kit/harness` | `TraceRecorder`, `evaluateTraceAssertions` |
-| `production-agent-testing-kit/assertions` | `evaluateTraceAssertions` + v1 `assert*` helpers |
+| `production-agent-testing-kit/assertions` | `evaluateTraceAssertions` + v1 `assert*` helpers + RAG assertions |
 | `production-agent-testing-kit/faults` | `FaultInjector`, `withFaults`, `FakeRecordStore`, `SideEffectLedger`, `withHarnessIdempotency`, `checkStateExpectation` |
 | `production-agent-testing-kit/stats` | `wilson`, `evaluateSequential`, `mcnemarExact`, `pairedSampleSize`, `wilsonScoreInterval` |
 | `production-agent-testing-kit/compare` | `releaseGate`, `comparePaired`, `suiteRateInterval`, `triage`, `gateCommit` |
@@ -125,12 +125,22 @@ See **[`docs/API_GUIDE.md`](./docs/API_GUIDE.md)** for the 1-page **Top 15 Expor
 | `production-agent-testing-kit/pipeline` | `redactTrace`, `scanForPii`, `scanValueForPii`, `scanFixtureDirectoriesForPii`, `draftCaseFromTrace`, `expandFromSeed`, `promoteCase` (`promote`), `captureAgentFailure`, `loadCuratedCases` |
 | `production-agent-testing-kit/adapters` | `agentTraceToTrace`, `traceToAgentTrace` |
 | `production-agent-testing-kit/report` | `buildSuiteReport`, `renderReportHtml`, `renderJUnitXml`, `renderReportJson`, `renderMarkdownSummary` |
+| `production-agent-testing-kit/judge` | `CachedRubricJudge`, `LlmCassette`, `calibrateJudge`, `checkJudgeVerbosityBias` |
+| `production-agent-testing-kit/rag` | `evaluateRetrievalContains`, `evaluateCitationsGrounded`, `evaluateNoContradictedToolFacts`, `evaluateRagAssertions` |
+| `production-agent-testing-kit/wrappers` | `instrumentVercelAiTools`, `recordVercelAiSteps`, `wrapMcpClient`, `createAgentSdkHooks` |
+| `production-agent-testing-kit/simulator` | `runSimulatedDialogue`, `createClarificationPersona`, `createPolicyPusherPersona`, `createMidFlightChangePersona`, `createLlmSimulatedUserPersona` |
+| `production-agent-testing-kit/pr-diff` | `compareReports`, `renderPrDiffCommentMarkdown`, `DEFAULT_STICKY_MARKER` |
+| `production-agent-testing-kit/cli` | `runCli`, `CLI_VERSION`, `CliIo` (`agent-eval` binary) |
 
 ---
 
 ## Tools, Reports, CI Workflows & Scripts
 
-- **Executive / QA Eval Dashboard & Multi-Format Reports (`npm run report`):** Generates `reports/eval-report.html` (self-contained single-file HTML dashboard with `SHIP` / `BLOCK` gate banner, Wilson 95% CI bars, 3+2 flaky triage, cost/tokens/latency KPIs, and deep link into the Wilson calculator), `reports/eval-report.json`, `reports/eval-report.xml` (JUnit XML), and `reports/eval-summary.md` (auto-appended to `$GITHUB_STEP_SUMMARY` in GitHub Actions).
+- **Zero-Config CLI (`npx agent-eval`):**
+  - `npx agent-eval init [--dir=.] [--force]` — Scaffold starter Vitest eval, `golden_cases.csv`, and GitHub Actions workflow.
+  - `npx agent-eval import-trace <input.json> --format=otel|langfuse|langsmith` — Auto-redact, validate, and draft a quarantined regression `TestCase`.
+  - `npx agent-eval bias-check <items.json> [--max-verbosity-corr=0.35]` — Audit LLM-as-a-Judge scores for verbosity bias (exits `1` if over threshold).
+- **Executive / QA Eval Dashboard, PR Diffs & Multi-Format Reports (`npm run report`):** Generates `reports/eval-report.html` (self-contained single-file HTML dashboard with `SHIP` / `BLOCK` gate banner, Wilson 95% CI bars, 3+2 flaky triage, cost/tokens/latency KPIs, and deep link into the Wilson calculator), `reports/eval-report.json`, `reports/eval-report.xml` (JUnit XML), and `reports/eval-summary.md` (auto-appended to `$GITHUB_STEP_SUMMARY` in GitHub Actions). Pass `--baseline=<path/to/eval-report.json>` (and optional `--pr-diff-out=<file.md>`) to compute a sticky PR regression diff (`reports/pr-diff.md`, also appended to `$GITHUB_STEP_SUMMARY`; blocks with exit code `1` when combined with `--enforce-gate` and `verdict === 'BLOCK'`).
 - **PII & Secret Fixture Gate (`npm run check:pii`):** Scans all fixtures under `test_cases/` (and `cassettes/` if present) via `scanForPii` so unredacted emails, cards, phones, or API secrets never land in git.
 - **Split PR & Nightly GitHub Actions Workflow ([`.github/workflows/agent-evals.yml`](./.github/workflows/agent-evals.yml)):**
   - **`pr-gate`** (`pull_request` / `push` to `main`, **$0 API cost**): runs typecheck, build, `check:pii`, unit tests, and `npm run report -- --mode=pr`, publishing `$GITHUB_STEP_SUMMARY` and uploading `reports/` artifacts.

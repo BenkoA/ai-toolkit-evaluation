@@ -16,3 +16,4 @@ export type { TraceAssertion, OutputAssertion, StateExpectation } from '../schem
 export * from '../assertions.js';
 export * from '../language-detect.js';
 export * from '../tiered-grader.js';
+export * from '../rag-assertions.js';
