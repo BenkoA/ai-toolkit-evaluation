@@ -7,8 +7,7 @@
  */
 import { FaultInjector } from 'production-agent-testing-kit/faults';
 import { TraceRecorder, evaluateTraceAssertions } from 'production-agent-testing-kit/harness';
-import type { EvalCaseInput } from 'production-agent-testing-kit/report';
-import type { EvalReportConfig } from './scripts/run-report.ts';
+import type { EvalCaseInput, EvalReportConfig } from 'production-agent-testing-kit/report';
 
 async function runMyAgentEmptyLookupCase(): Promise<{ passed: boolean; failureReasons: string[] }> {
   const faultBox = new FaultInjector([

@@ -395,6 +395,8 @@ describe('eval.config.example.ts and scripts/run-report.ts CLI modes', () => {
 
     const report = JSON.parse(readFileSync(join(outDir, 'eval-report.json'), 'utf8')) as EvalSuiteReport;
     expect(report.suiteName).toBe('My Agent PR Gate');
+    expect(existsSync(join(outDir, 'wilson-calculator.html'))).toBe(true);
+    expect(readFileSync(join(outDir, 'eval-report.html'), 'utf8')).toContain('./wilson-calculator.html');
     expect(report.cases).toHaveLength(1);
     expect(report.cases[0]?.id).toBe('my-agent-empty-lookup');
     expect(report.cases[0]?.passes).toBe(1);
@@ -564,6 +566,7 @@ describe('eval.config.example.ts and scripts/run-report.ts CLI modes', () => {
     );
     expect(code).toBe(0);
     const report = JSON.parse(readFileSync(join(outDir, 'eval-report.json'), 'utf8')) as EvalSuiteReport;
+    expect(report.suiteName).toBe('Custom Golden Runner Suite');
     expect(report.mutationSummary).toBeUndefined();
     expect(report.cases.length).toBeGreaterThan(0);
   });

@@ -114,6 +114,11 @@
       "types": "./dist/cli.d.ts",
       "import": "./dist/cli.js",
       "default": "./dist/cli.js"
+    },
+    "./reference-agent": {
+      "types": "./dist/reference-agent.d.ts",
+      "import": "./dist/reference-agent.js",
+      "default": "./dist/reference-agent.js"
     }
   },
   "files": [
@@ -132,6 +137,7 @@
   },
   "scripts": {
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
     "tutorial": "vitest run examples/tutorial",
     "example": "npm run build --silent && node examples/refund-agent/run.ts",
@@ -152,6 +158,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
+    "@vitest/coverage-v8": "^5.1.2",
     "typescript": "^5.7.3",
     "vitest": "^5.1.2"
   }

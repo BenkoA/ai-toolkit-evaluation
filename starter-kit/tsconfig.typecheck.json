@@ -16,6 +16,7 @@
       "production-agent-testing-kit/simulator": ["./src/simulator.ts"],
       "production-agent-testing-kit/pr-diff": ["./src/pr-diff.ts"],
       "production-agent-testing-kit/cli": ["./src/cli.ts"],
+      "production-agent-testing-kit/reference-agent": ["./src/reference-agent.ts"],
       "production-agent-testing-kit/*": ["./src/*.ts"]
     }
   },

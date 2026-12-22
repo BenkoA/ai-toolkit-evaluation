@@ -486,4 +486,85 @@ describe("agent-eval CLI", () => {
       expect(t.stderr()).toContain("--max-verbosity-corr");
     });
   });
+
+  describe("report, check-pii, check-golden, and check-judge subcommands", () => {
+    it("runs report --config with --require-real-evidence and --baseline PR diff gating", async () => {
+      const cwd = makeTempDir();
+      const cfgPath = join(cwd, "sim.config.mjs");
+      writeFileSync(
+        cfgPath,
+        `export default {
+          suiteName: "CLI Report Suite",
+          target: 0.2,
+          cases: [{ id: "c1", title: "Case 1", priority: "blocker", runs: [{ passed: true, simulated: true }] }],
+        };\n`,
+        "utf8",
+      );
+
+      const tPass = createTestIo();
+      expect(
+        await runCli(["report", `--config=${cfgPath}`, "--out-dir=out-sim", "--enforce-gate"], cwd, tPass.io),
+      ).toBe(0);
+      expect(existsSync(join(cwd, "out-sim/eval-report.json"))).toBe(true);
+      expect(existsSync(join(cwd, "out-sim/wilson-calculator.html"))).toBe(true);
+
+      const tBlockSim = createTestIo();
+      expect(
+        await runCli(
+          ["report", `--config=${cfgPath}`, "--out-dir=out-real", "--enforce-gate", "--require-real-evidence"],
+          cwd,
+          tBlockSim.io,
+        ),
+      ).toBe(1);
+      expect(tBlockSim.stderr()).toContain("requireRealEvidence");
+
+      const failCfg = join(cwd, "fail.config.mjs");
+      writeFileSync(
+        failCfg,
+        `export default {
+          suiteName: "CLI Fail Suite",
+          target: 0.2,
+          cases: [{ id: "c1", title: "Case 1", priority: "blocker", runs: [{ passed: false, simulated: false }] }],
+        };\n`,
+        "utf8",
+      );
+      const tDiffBlock = createTestIo();
+      expect(
+        await runCli(
+          [
+            "report",
+            `--config=${failCfg}`,
+            "--out-dir=out-fail",
+            "--baseline=out-sim/eval-report.json",
+            "--pr-diff-out=out-fail/pr-diff.md",
+            "--enforce-gate",
+          ],
+          cwd,
+          tDiffBlock.io,
+        ),
+      ).toBe(1);
+      expect(existsSync(join(cwd, "out-fail/pr-diff.md"))).toBe(true);
+    });
+
+    it("runs check-pii, check-golden, and check-judge cleanly on scaffolded workspace", async () => {
+      const cwd = makeTempDir();
+      const tInit = createTestIo();
+      expect(await runCli(["init", "--dir=."], cwd, tInit.io)).toBe(0);
+
+      const tPii = createTestIo();
+      expect(await runCli(["check-pii"], cwd, tPii.io)).toBe(0);
+      expect(tPii.stdout()).toContain("PASS");
+
+      const tGolden = createTestIo();
+      expect(await runCli(["check-golden"], cwd, tGolden.io)).toBe(0);
+      expect(tGolden.stdout()).toContain("PASS");
+
+      const tJudgeSoft = createTestIo();
+      expect(await runCli(["check-judge"], cwd, tJudgeSoft.io)).toBe(0);
+      expect(tJudgeSoft.stdout()).toContain("PENDING_HUMAN_LABELS");
+
+      const tJudgeStrict = createTestIo();
+      expect(await runCli(["check-judge", "--require-human-labels"], cwd, tJudgeStrict.io)).toBe(1);
+    });
+  });
 });

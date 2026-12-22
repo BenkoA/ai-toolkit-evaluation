@@ -132,6 +132,10 @@ npm run tutorial
 ## Zero-Config CLI & Split PR / Nightly CI
 
 - **`npx agent-eval init [--dir=.] [--force]`** — Scaffold starter Vitest eval, `golden_cases.csv`, and GitHub Actions workflow.
+- **`npx agent-eval report --config=<path> [--enforce-gate] [--require-real-evidence]`** — Run a custom `EvalReportConfig` suite and write self-contained HTML, `wilson-calculator.html`, JSON, JUnit XML, and Markdown reports.
+- **`npx agent-eval check-pii [dirs...]`** — Scan fixture/cassette directories for unredacted PII or secrets.
+- **`npx agent-eval check-golden [--csv=...]`** — Validate golden CSV rows and verify zero PII leaks.
+- **`npx agent-eval check-judge [--require-human-labels]`** — Verify Dual-QA human-ceiling and rubric judge Cohen's κ calibration.
 - **`npx agent-eval import-trace <input.json> --format=otel|langfuse|langsmith`** — Auto-redact, validate, and draft a quarantined `TestCase`.
 - **`npx agent-eval bias-check <items.json> [--max-verbosity-corr=0.35]`** — Audit LLM-as-a-Judge scores for verbosity bias.
 - **GitHub Actions:** Active at [`../.github/workflows/agent-evals.yml`](../.github/workflows/agent-evals.yml) (mirrored in [`.github/workflows/agent-evals.yml`](./.github/workflows/agent-evals.yml)).

@@ -32,7 +32,7 @@ export async function runJudgeCalibrationCli(argv: string[], cwd = process.cwd()
     | 'anthropic'
     | 'gemini';
   const modelArg = argv.find((a) => a.startsWith('--model='));
-  // Independent of 'Gemini 4 Carbon' agent under test
+  // Independent of reference agent model ('gemini-2.5-pro')
   const model = modelArg ? modelArg.split('=')[1]! : 'gemini-2.5-flash';
 
   const queueArg = argv.find((a) => a.startsWith('--queue='));

@@ -88,7 +88,7 @@ export async function prepareQaLabellingQueue(
   const candidates: QaSamplingCandidate[] = [];
   const fixedSampledAt = '2026-12-14T00:00:00.000Z';
 
-  // 1. All 47 recorded Gemini 4 Carbon scenarios (TC-001..TC-044 + 3 refund scenarios)
+  // 1. All 47 recorded reference agent scenarios (TC-001..TC-044 + 3 refund scenarios)
   for (const [caseId, rec] of Object.entries(recordingFile.recordings ?? {})) {
     const curated = curatedById.get(caseId);
     const category = curated?.category ?? 'refund-agent';

@@ -4,7 +4,7 @@
 # - Monorepo / subfolder layout (default below): copy this file to `<repo-root>/.github/workflows/agent-evals.yml`
 #   so paths (`working-directory: starter-kit`, `starter-kit/package-lock.json`, `starter-kit/reports/`) resolve from repo root.
 # - Standalone repo layout (if `starter-kit/` itself is your git root): remove `working-directory: starter-kit`
-#   and strip the `starter-kit/` prefix from `cache-dependency-path` and `upload-artifact` `path`.
+#   and strip the `starter-kit/` prefix from `cache-dependency-path`, `.eval-cache`, and `upload-artifact` `path`.
 
 name: Agent Trajectory Evals
 
@@ -17,6 +17,11 @@ on:
     # Nightly multi-run statistical evaluation (06:00 UTC) to detect model/provider drift
     - cron: '0 6 * * *'
   workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
 
 jobs:
   pr-gate:
@@ -36,6 +41,15 @@ jobs:
           cache: 'npm'
           cache-dependency-path: starter-kit/package-lock.json
 
+      - name: Restore eval baseline & results history cache
+        uses: actions/cache@v4
+        with:
+          path: starter-kit/.eval-cache
+          key: agent-eval-baseline-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            agent-eval-baseline-main-
+            agent-eval-baseline-
+
       - name: Install dependencies
         run: npm ci
 
@@ -54,22 +68,90 @@ jobs:
       - name: Verify rubric judge calibration (Cohen's kappa >= 0.60)
         run: npm run check:judge
 
-      - name: Run trajectory & silent-failure unit tests
-        run: npm test
+      - name: Run trajectory & silent-failure unit tests with coverage
+        run: npm run test:coverage
 
-      - name: Generate eval dashboard & GitHub Job Summary (PR mode)
-        run: npm run report -- --mode=pr
+      - name: Generate eval dashboard, PR diff & GitHub Job Summary (PR mode)
+        shell: bash
+        run: |
+          mkdir -p reports .eval-cache
+          if [ -f .eval-cache/results_history.json ]; then
+            cp .eval-cache/results_history.json reports/results_history.json
+          fi
+          if [ -f .eval-cache/baseline-report.json ]; then
+            npm run report -- --mode=pr --enforce-gate --baseline=.eval-cache/baseline-report.json --pr-diff-out=reports/pr-diff.md
+          else
+            npm run report -- --mode=pr --enforce-gate
+          fi
 
-      - name: Upload PR eval report artifacts (HTML, JSON, JUnit XML)
+      - name: Update cached baseline on main push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          mkdir -p .eval-cache
+          if [ -f reports/eval-report.json ]; then
+            cp reports/eval-report.json .eval-cache/baseline-report.json
+          fi
+          if [ -f reports/results_history.json ]; then
+            cp reports/results_history.json .eval-cache/results_history.json
+          fi
+
+      - name: Publish JUnit eval results to Checks tab
+        if: always()
+        uses: dorny/test-reporter@v1
+        with:
+          name: Agent Eval JUnit Report
+          path: starter-kit/reports/eval-report.xml
+          reporter: java-junit
+          fail-on-error: false
+
+      - name: Upsert sticky PR diff comment
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const diffPath = 'starter-kit/reports/pr-diff.md';
+            if (!fs.existsSync(diffPath)) return;
+            const body = fs.readFileSync(diffPath, 'utf8');
+            const marker = '<!-- production-agent-testing-kit:pr-diff -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
+
+      - name: Upload PR eval report artifacts (HTML, calculator, JSON, JUnit XML, PR diff)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: agent-eval-report-pr
+          if-no-files-found: ignore
           path: |
             starter-kit/reports/eval-report.html
+            starter-kit/reports/wilson-calculator.html
             starter-kit/reports/eval-report.json
             starter-kit/reports/eval-report.xml
             starter-kit/reports/eval-summary.md
+            starter-kit/reports/pr-diff.md
 
   nightly-eval:
     name: Nightly Statistical Eval — Sequential Wilson Gate & Spend Cap
@@ -88,23 +170,46 @@ jobs:
           cache: 'npm'
           cache-dependency-path: starter-kit/package-lock.json
 
+      - name: Restore eval baseline & results history cache
+        uses: actions/cache@v4
+        with:
+          path: starter-kit/.eval-cache
+          key: agent-eval-baseline-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            agent-eval-baseline-main-
+            agent-eval-baseline-
+
       - name: Install dependencies
         run: npm ci
 
       - name: Run multi-run sequential evals with releaseGate & RunBudget
+        shell: bash
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: npm run ci:nightly
+        run: |
+          mkdir -p reports .eval-cache
+          if [ -f .eval-cache/results_history.json ]; then
+            cp .eval-cache/results_history.json reports/results_history.json
+          fi
+          npm run ci:nightly
+          if [ -f reports/eval-report.json ]; then
+            cp reports/eval-report.json .eval-cache/baseline-report.json
+          fi
+          if [ -f reports/results_history.json ]; then
+            cp reports/results_history.json .eval-cache/results_history.json
+          fi
 
-      - name: Upload Nightly eval report artifacts (HTML, JSON, JUnit XML)
+      - name: Upload Nightly eval report artifacts (HTML, calculator, JSON, JUnit XML)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: agent-eval-report-nightly
+          if-no-files-found: ignore
           path: |
             starter-kit/reports/eval-report.html
+            starter-kit/reports/wilson-calculator.html
             starter-kit/reports/eval-report.json
             starter-kit/reports/eval-report.xml
             starter-kit/reports/eval-summary.md

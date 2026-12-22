@@ -12,9 +12,40 @@ import {
   type LangfuseTraceExport,
   type OtelTraceInput,
 } from "./adapters.js";
-import { checkJudgeVerbosityBias, type JudgeVerbosityBiasItem } from "./judge.js";
-import { draftCaseFromTrace } from "./pipeline.js";
-import { validateTrace, type FailureClass, type Trace } from "./schemas.js";
+import { parseCuratedCsv } from "./curation-parser.js";
+import { scanFixtureDirectoriesForPii } from "./failure-ingestion.js";
+import {
+  CachedRubricJudge,
+  JUDGE_PROMPT_VERSION,
+  buildJudgeCalibrationManifest,
+  calibrateJudgeWithDualQa,
+  checkJudgeVerbosityBias,
+  computeJudgeCalibrationSpecHash,
+  computeQaLabelsHash,
+  needsJudgeRecalibration,
+  type JudgeCalibrationManifest,
+  type JudgeVerbosityBiasItem,
+  type QaAnnotatorLabelFile,
+  type QaLabellingQueueFile,
+} from "./judge.js";
+import { draftCaseFromTrace, scanValueForPii } from "./pipeline.js";
+import {
+  compareReports,
+  renderPrDiffCommentMarkdown,
+  type PrRegressionDiffReport,
+} from "./pr-diff.js";
+import {
+  buildSuiteReport,
+  renderJUnitXml,
+  renderMarkdownSummary,
+  renderReportHtml,
+  renderReportJson,
+  type EvalReportConfig,
+  type EvalSuiteReport,
+} from "./report.js";
+import { testCaseFromCuratedCase, validateTrace, type FailureClass, type Trace } from "./schemas.js";
+import { appendFileSync, copyFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 export const CLI_VERSION = "0.1.0";
 
@@ -44,6 +75,18 @@ Usage:
 Commands:
   init [--dir=.] [--force]
       Scaffold starter evaluation files (Vitest eval test, golden_cases.csv, GitHub Actions workflow).
+
+  report --config=<path> [--mode=pr|nightly] [--out-dir=reports] [--target=0.8] [--baseline=<json>] [--pr-diff-out=<md>] [--enforce-gate] [--require-real-evidence]
+      Run a custom EvalReportConfig suite and write HTML, JSON, JUnit XML, Markdown, and wilson-calculator.html.
+
+  check-pii [dir1 dir2 ...]
+      Scan fixture and cassette directories for unredacted PII or secrets (defaults: test_cases, cassettes).
+
+  check-golden [--csv=test_cases/golden_cases.csv]
+      Validate golden CSV rows and verify zero PII leaks.
+
+  check-judge [--queue=...] [--qa1=...] [--qa2=...] [--cassette=...] [--manifest=...] [--model=gemini-2.5-flash] [--min-kappa=0.6] [--min-human-kappa=0.6] [--require-human-labels]
+      Verify Dual-QA human-ceiling and rubric judge Cohen's kappa calibration.
 
   import-trace <input.json> --format=otel|langfuse|langsmith [options]
       Import an external trace (auto-redacted), validate it, and draft a quarantined regression TestCase.
@@ -498,6 +541,254 @@ function handleBiasCheck(args: string[], cwd: string, io: CliIo): number {
   return report.biased ? 1 : 0;
 }
 
+async function handleReport(args: string[], cwd: string, io: CliIo): Promise<number> {
+  const { flags } = parseArgs(args);
+  const configPath = getStringFlag(flags, "config");
+  if (!configPath) {
+    io.error("Error: report requires --config=<path>.");
+    return 1;
+  }
+
+  const modeRaw = getStringFlag(flags, "mode") ?? "pr";
+  if (modeRaw !== "pr" && modeRaw !== "nightly") {
+    io.error(`Error: unsupported --mode="${modeRaw}". Expected "pr" or "nightly".`);
+    return 1;
+  }
+  const mode: "pr" | "nightly" = modeRaw;
+
+  const targetRaw = getStringFlag(flags, "target");
+  const explicitTarget = targetRaw !== undefined ? Number.parseFloat(targetRaw) : undefined;
+  if (explicitTarget !== undefined && (!Number.isFinite(explicitTarget) || explicitTarget < 0 || explicitTarget > 1)) {
+    io.error(`Error: invalid --target="${targetRaw}". Expected float in [0, 1].`);
+    return 1;
+  }
+
+  const outDirFlag = getStringFlag(flags, "out-dir") ?? "reports";
+  const baselinePath = getStringFlag(flags, "baseline");
+  const prDiffOutPath = getStringFlag(flags, "pr-diff-out");
+  const enforceGateFlag = Boolean(flags["enforce-gate"]);
+  const requireRealFlag = Boolean(flags["require-real-evidence"]);
+
+  const absConfig = resolve(cwd, configPath);
+  if (!existsSync(absConfig)) {
+    io.error(`Error: config file not found: ${absConfig}`);
+    return 1;
+  }
+
+  let userConfig: EvalReportConfig;
+  try {
+    const mod = (await import(pathToFileURL(absConfig).href)) as {
+      default?: EvalReportConfig | ((opts: Record<string, unknown>) => EvalReportConfig | Promise<EvalReportConfig>);
+      config?: EvalReportConfig | ((opts: Record<string, unknown>) => EvalReportConfig | Promise<EvalReportConfig>);
+    };
+    const exported = mod.default ?? mod.config;
+    if (!exported) {
+      io.error(`Error: config "${configPath}" must export default or named "config".`);
+      return 1;
+    }
+    const callOpts = {
+      mode,
+      outDir: outDirFlag,
+      target: explicitTarget ?? (mode === "nightly" ? 0.85 : 0.8),
+      enforceGate: enforceGateFlag,
+      requireRealEvidence: requireRealFlag,
+      record: false,
+      changedOnly: false,
+      noHistoryWrite: true,
+      includeQuarantined: false,
+      baselinePath,
+      prDiffOutPath,
+      configPath,
+    };
+    userConfig = typeof exported === "function" ? await exported(callOpts) : exported;
+  } catch (err) {
+    io.error(`Error: failed to load config "${configPath}": ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+
+  if (!userConfig.cases || userConfig.cases.length === 0) {
+    io.error(`Error: config "${configPath}" must return at least one case in "cases".`);
+    return 1;
+  }
+
+  const effectiveMode = userConfig.mode ?? mode;
+  const effectiveTarget = explicitTarget ?? userConfig.target ?? (effectiveMode === "nightly" ? 0.85 : 0.8);
+  const effectiveOutDir = resolve(cwd, getStringFlag(flags, "out-dir") ?? userConfig.outDir ?? "reports");
+  const effectiveEnforce = enforceGateFlag || Boolean(userConfig.enforceGate);
+  const effectiveRequireReal = requireRealFlag || Boolean(userConfig.requireRealEvidence);
+
+  mkdirSync(effectiveOutDir, { recursive: true });
+  const report = buildSuiteReport({
+    suiteName: userConfig.suiteName ?? "Agent Evaluation Suite",
+    mode: effectiveMode,
+    target: effectiveTarget,
+    cases: userConfig.cases,
+    requireRealEvidence: effectiveRequireReal,
+  });
+
+  const pkgCalc = resolve(dirname(fileURLToPath(import.meta.url)), "../tools/wilson-calculator.html");
+  const cwdCalc = resolve(cwd, "tools/wilson-calculator.html");
+  const calcSource = existsSync(cwdCalc) ? cwdCalc : existsSync(pkgCalc) ? pkgCalc : undefined;
+  let calculatorUrl: string | undefined;
+  if (calcSource) {
+    copyFileSync(calcSource, resolve(effectiveOutDir, "wilson-calculator.html"));
+    calculatorUrl = "./wilson-calculator.html";
+  }
+
+  const markdown = renderMarkdownSummary(report);
+  writeFileSync(resolve(effectiveOutDir, "eval-report.json"), renderReportJson(report), "utf8");
+  writeFileSync(resolve(effectiveOutDir, "eval-report.xml"), renderJUnitXml(report), "utf8");
+  writeFileSync(
+    resolve(effectiveOutDir, "eval-report.html"),
+    renderReportHtml(report, calculatorUrl ? { calculatorUrl } : undefined),
+    "utf8",
+  );
+  writeFileSync(resolve(effectiveOutDir, "eval-summary.md"), markdown, "utf8");
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`, "utf8");
+  }
+
+  let prDiff: PrRegressionDiffReport | undefined;
+  if (baselinePath) {
+    const absBaseline = resolve(cwd, baselinePath);
+    if (existsSync(absBaseline)) {
+      const baseline = JSON.parse(readFileSync(absBaseline, "utf8")) as EvalSuiteReport;
+      prDiff = compareReports(baseline, report);
+      const prDiffMd = renderPrDiffCommentMarkdown(prDiff);
+      const outDiff = prDiffOutPath ? resolve(cwd, prDiffOutPath) : resolve(effectiveOutDir, "pr-diff.md");
+      mkdirSync(dirname(outDiff), { recursive: true });
+      writeFileSync(outDiff, prDiffMd, "utf8");
+      if (process.env.GITHUB_STEP_SUMMARY) {
+        appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${prDiffMd}\n`, "utf8");
+      }
+    }
+  }
+
+  io.log(
+    `[agent-eval report] Gate Verdict: ${report.gate.verdict} | Cases: ${report.totals.cases} | Runs: ${report.totals.passes}/${report.totals.runs} | Evidence: ${report.evidenceMode}`,
+  );
+  if (effectiveEnforce && !report.gate.passed) {
+    io.error(`[agent-eval report] BLOCKED: ${report.gate.reasons.join(" | ")}`);
+    return 1;
+  }
+  if (effectiveEnforce && prDiff?.verdict === "BLOCK") {
+    io.error(`[agent-eval report] BLOCKED BY PR DIFF: ${prDiff.reasons.join(" | ")}`);
+    return 1;
+  }
+  return 0;
+}
+
+function handleCheckPii(args: string[], cwd: string, io: CliIo): number {
+  const { positionals } = parseArgs(args);
+  const dirs =
+    positionals.length > 0
+      ? positionals.map((d) => resolve(cwd, d))
+      : [
+          resolve(cwd, "test_cases"),
+          ...(existsSync(resolve(cwd, "cassettes")) ? [resolve(cwd, "cassettes")] : []),
+        ];
+  const summary = scanFixtureDirectoriesForPii(dirs);
+  if (summary.scannedFiles === 0) {
+    io.error(`[agent-eval check-pii] ERROR: 0 fixture files found.`);
+    return 1;
+  }
+  if (summary.totalFindings > 0) {
+    io.error(`[agent-eval check-pii] BLOCKED: ${summary.totalFindings} PII/secret finding(s) across ${summary.filesWithFindings.length} file(s).`);
+    return 1;
+  }
+  io.log(`[agent-eval check-pii] PASS: Scanned ${summary.scannedFiles} file(s) — 0 findings.`);
+  return 0;
+}
+
+function handleCheckGolden(args: string[], cwd: string, io: CliIo): number {
+  const { flags } = parseArgs(args);
+  const csvPath = resolve(cwd, getStringFlag(flags, "csv") ?? "test_cases/golden_cases.csv");
+  if (!existsSync(csvPath)) {
+    io.error(`[agent-eval check-golden] ERROR: CSV file not found: ${csvPath}`);
+    return 1;
+  }
+  try {
+    const raw = readFileSync(csvPath, "utf8");
+    const rows = parseCuratedCsv(raw);
+    if (rows.length === 0) {
+      io.error(`[agent-eval check-golden] ERROR: 0 valid rows parsed from ${csvPath}`);
+      return 1;
+    }
+    const pii = scanValueForPii(rows);
+    if (pii.length > 0) {
+      io.error(`[agent-eval check-golden] BLOCKED: ${pii.length} PII finding(s) in golden CSV.`);
+      return 1;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    for (const row of rows) {
+      testCaseFromCuratedCase(row, today);
+    }
+    io.log(`[agent-eval check-golden] PASS: ${rows.length} golden case(s) validated with 0 PII leaks.`);
+    return 0;
+  } catch (err) {
+    io.error(`[agent-eval check-golden] ERROR: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+}
+
+async function handleCheckJudge(args: string[], cwd: string, io: CliIo): Promise<number> {
+  const { flags } = parseArgs(args);
+  const requireHuman = Boolean(flags["require-human-labels"]);
+  const minKappa = Number(getStringFlag(flags, "min-kappa") ?? "0.6");
+  const minHumanKappa = Number(getStringFlag(flags, "min-human-kappa") ?? "0.6");
+  const model = getStringFlag(flags, "model") ?? "gemini-2.5-flash";
+  const queuePath = resolve(cwd, getStringFlag(flags, "queue") ?? "cassettes/qa_labelling_queue.json");
+  const qa1Path = resolve(cwd, getStringFlag(flags, "qa1") ?? "cassettes/qa_labels_qa1.json");
+  const qa2Path = resolve(cwd, getStringFlag(flags, "qa2") ?? "cassettes/qa_labels_qa2.json");
+  const cassettePath = resolve(cwd, getStringFlag(flags, "cassette") ?? "cassettes/judge_calibration_live.cassette.json");
+  const manifestPath = resolve(cwd, getStringFlag(flags, "manifest") ?? "cassettes/judge_calibration.manifest.json");
+
+  const found = [qa1Path, qa2Path].filter((p) => existsSync(p));
+  if (found.length < 2) {
+    io.log(`[agent-eval check-judge] STATUS: PENDING_HUMAN_LABELS (found ${found.length}/2 QA label files).`);
+    return requireHuman ? 1 : 0;
+  }
+  if (!existsSync(queuePath)) {
+    io.error(`[agent-eval check-judge] ERROR: QA queue file not found: ${queuePath}`);
+    return 1;
+  }
+
+  const queue = JSON.parse(readFileSync(queuePath, "utf8")) as QaLabellingQueueFile;
+  const qa1 = JSON.parse(readFileSync(qa1Path, "utf8")) as QaAnnotatorLabelFile;
+  const qa2 = JSON.parse(readFileSync(qa2Path, "utf8")) as QaAnnotatorLabelFile;
+  const previousManifest: JudgeCalibrationManifest | null = existsSync(manifestPath)
+    ? (JSON.parse(readFileSync(manifestPath, "utf8")) as JudgeCalibrationManifest)
+    : null;
+  const labelsHash = computeQaLabelsHash(qa1, qa2);
+  const specHash = computeJudgeCalibrationSpecHash({
+    judgeModel: model,
+    promptVersion: JUDGE_PROMPT_VERSION,
+    labelsHash,
+  });
+  const judge = new CachedRubricJudge({
+    model,
+    cachePath: cassettePath,
+    strictReplay: needsJudgeRecalibration(previousManifest, specHash),
+    autoSave: false,
+  });
+  const report = await calibrateJudgeWithDualQa(queue, qa1, qa2, judge, {
+    minHumanKappa,
+    targetJudgeKappa: minKappa,
+    model,
+    previousManifest,
+  });
+  if (!report.passed) {
+    io.error(`[agent-eval check-judge] BLOCKED: judge κ=${report.judgeConsensusKappa.toFixed(3)} < ${report.effectiveTargetKappa.toFixed(3)}`);
+    return 1;
+  }
+  if (report.recalibrated || !existsSync(manifestPath)) {
+    mkdirSync(dirname(manifestPath), { recursive: true });
+    writeFileSync(manifestPath, `${JSON.stringify(buildJudgeCalibrationManifest(report, { judgeModel: model }), null, 2)}\n`, "utf8");
+  }
+  io.log(`[agent-eval check-judge] PASS: human κ=${report.humanInterAnnotatorKappa.toFixed(3)}, judge κ=${report.judgeConsensusKappa.toFixed(3)}`);
+  return 0;
+}
+
 export async function runCli(
   argv: string[],
   cwd: string = process.cwd(),
@@ -522,6 +813,22 @@ export async function runCli(
 
   if (command === "init") {
     return handleInit(rest, cwd, io);
+  }
+
+  if (command === "report") {
+    return handleReport(rest, cwd, io);
+  }
+
+  if (command === "check-pii") {
+    return handleCheckPii(rest, cwd, io);
+  }
+
+  if (command === "check-golden") {
+    return handleCheckGolden(rest, cwd, io);
+  }
+
+  if (command === "check-judge") {
+    return handleCheckJudge(rest, cwd, io);
   }
 
   if (command === "import-trace") {

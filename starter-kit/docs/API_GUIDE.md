@@ -57,6 +57,7 @@ Import from focused subpaths for crisp IDE autocomplete (or from the root `"prod
 | `production-agent-testing-kit/simulator` | Multi-turn user personas | `runSimulatedDialogue`, `createClarificationPersona`, `createPolicyPusherPersona`, `createMidFlightChangePersona`, `createLlmSimulatedUserPersona` |
 | `production-agent-testing-kit/pr-diff` | PR baseline regression diffs | `compareReports`, `renderPrDiffCommentMarkdown`, `DEFAULT_STICKY_MARKER` |
 | `production-agent-testing-kit/cli` | Zero-config CLI | `runCli`, `CLI_VERSION`, `CliIo` |
+| `production-agent-testing-kit/reference-agent` | Optional built-in Support & Refund reference agent | `createReferenceSupportAgent`, `createReferenceAgentSpec`, `createReferenceSandboxWorld`, `seedSimulatedReferenceRecordings`, `runReferenceGoldenCase` |
 
 ---
 

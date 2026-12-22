@@ -61,3 +61,15 @@ Deep-dive operational playbooks for running `production-agent-testing-kit` in te
 | `npm run check:judge` | Check Dual-QA human ceiling & judge Cohen's κ calibration (`--require-human-labels` to enforce) |
 | `npm run ci:pr` | Full `$0` deterministic PR pipeline (`typecheck` + `build` + `check:pii` + `check:golden` + `check:judge` + `test` + `report --mode=pr`) |
 | `npm run ci:nightly` | Multi-run sequential nightly gate (`--mode=nightly --enforce-gate`) |
+
+---
+
+## Week-1 Team Rollout Checklist
+
+Bridge from `$0` simulated bootstrap fixtures to real release confidence gates in 5 steps:
+
+1. **Scaffold & wire CI:** Run `npx agent-eval init` in your agent repo (or copy `.github/workflows/agent-evals.yml`) and verify `pr-gate` passes green with JUnit reporting and sticky PR diff comments.
+2. **Plug in 1 real pilot workflow:** Copy `eval.config.example.ts` (imports `EvalReportConfig` from `production-agent-testing-kit/report`), wrap your agent's top tool workflow with `TraceRecorder` + `FaultInjector`, and run `npx agent-eval report --config=eval.config.ts --enforce-gate`.
+3. **Record real baseline traces:** Run 1 live recording pass (`GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) and verify `npx agent-eval check-pii` reports `0` findings.
+4. **Complete 1 Dual-QA calibration pass:** Run `npm run qa:prepare`, have two reviewers annotate 20–50 outputs in `reports/qa-labelling.html`, export `qa_labels_qa1.json` / `qa_labels_qa2.json`, and run `npx agent-eval check-judge --require-human-labels`.
+5. **Enable real-evidence gating on release branches:** Turn on `--require-real-evidence` for production release pipelines so simulated bootstrap runs can never silently sign off a release.

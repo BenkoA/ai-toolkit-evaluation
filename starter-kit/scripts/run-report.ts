@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -44,9 +44,11 @@ import type {
   BaselineComponentHashes,
   CuratedTestCase,
   EvalCaseInput,
+  EvalReportConfig,
   EvalRunSample,
   EvalSuiteReport,
   FaultSpec,
+  GoldenCaseRunner,
   JudgeCalibrationManifest,
   OutputAssertion,
   PrRegressionDiffReport,
@@ -65,6 +67,7 @@ import type {
   Trace,
   TraceAssertion,
 } from 'production-agent-testing-kit';
+export type { EvalReportConfig, GoldenCaseRunner };
 import { REFUND_TIMEOUT_TEST_CASE, runRefundAgent } from '../examples/refund-agent/agent.ts';
 import { evaluateRefundMutationCatalog } from '../examples/refund-agent/mutations.ts';
 import { prepareQaLabellingQueue } from './prepare-qa-labelling.ts';
@@ -74,6 +77,7 @@ export interface ReportCliOptions {
   outDir: string;
   target: number;
   enforceGate: boolean;
+  requireRealEvidence: boolean;
   record: boolean;
   changedOnly: boolean;
   historyPath?: string;
@@ -82,26 +86,6 @@ export interface ReportCliOptions {
   baselinePath?: string;
   prDiffOutPath?: string;
   configPath?: string;
-}
-
-/**
- * User-supplied evaluation config loaded via `--config=<path>` so teams can plug in
- * their own agent and test suite without editing `scripts/run-report.ts`.
- */
-export interface EvalReportConfig {
-  suiteName?: string;
-  mode?: 'pr' | 'nightly';
-  outDir?: string;
-  target?: number;
-  enforceGate?: boolean;
-  /** Custom cases to evaluate directly without wiring into the built-in refund demo. */
-  cases?: EvalCaseInput[];
-  /** Optional custom runner for `golden_cases.csv` rows. */
-  goldenCaseRunner?: GoldenCaseRunner;
-  /** Include the built-in refund demo cases (default: true when `cases` is omitted, false when provided). */
-  includeBuiltInCases?: boolean;
-  /** Skip the built-in refund mutation suite (default: true when `cases` or `goldenCaseRunner` is provided). */
-  skipBuiltInMutations?: boolean;
 }
 
 type EvalReportConfigModule = {
@@ -126,27 +110,12 @@ async function loadEvalReportConfig(
   return typeof exported === 'function' ? await exported(options) : exported;
 }
 
-/**
- * Optional custom runner hook for golden cases (e.g. custom live endpoints in `--mode=nightly`).
- */
-export type GoldenCaseRunner = (
-  testCase: CuratedTestCase,
-  runIndex: number,
-  budget: RunBudget,
-) => Promise<{
-  trace: Trace;
-  claimsSuccess: boolean;
-  simulated?: boolean;
-  replayed?: boolean;
-  liveCostUsd?: number;
-  savedCostUsd?: number;
-}>;
-
 export function parseReportCliArgs(argv: string[]): ReportCliOptions {
   let mode: 'pr' | 'nightly' = 'pr';
   let outDir = 'reports';
   let explicitTarget: number | undefined;
   let enforceGate = false;
+  let requireRealEvidence = false;
   let record = false;
   let changedOnly = false;
   let historyPath: string | undefined;
@@ -177,6 +146,8 @@ export function parseReportCliArgs(argv: string[]): ReportCliOptions {
       explicitTarget = parsed;
     } else if (arg === '--enforce-gate') {
       enforceGate = true;
+    } else if (arg === '--require-real-evidence') {
+      requireRealEvidence = true;
     } else if (arg === '--record') {
       record = true;
     } else if (arg === '--changed-only') {
@@ -201,6 +172,7 @@ export function parseReportCliArgs(argv: string[]): ReportCliOptions {
     outDir,
     target: explicitTarget ?? (mode === 'nightly' ? 0.85 : 0.8),
     enforceGate,
+    requireRealEvidence,
     record,
     changedOnly,
     historyPath,
@@ -482,12 +454,14 @@ export async function generateEvalSuiteReport(
   const effectiveOutDir = options.outDir !== 'reports' ? options.outDir : (userConfig?.outDir ?? options.outDir);
   const effectiveTarget = userConfig?.target ?? options.target;
   const effectiveEnforceGate = options.enforceGate || Boolean(userConfig?.enforceGate);
+  const effectiveRequireRealEvidence = options.requireRealEvidence || Boolean(userConfig?.requireRealEvidence);
   const effectiveOptions: ReportCliOptions = {
     ...options,
     mode: effectiveMode,
     outDir: effectiveOutDir,
     target: effectiveTarget,
     enforceGate: effectiveEnforceGate,
+    requireRealEvidence: effectiveRequireRealEvidence,
   };
   const effectiveGoldenRunner = customGoldenRunner ?? userConfig?.goldenCaseRunner;
 
@@ -501,11 +475,14 @@ export async function generateEvalSuiteReport(
       mode: effectiveOptions.mode,
       target: effectiveOptions.target,
       cases: userConfig.cases,
+      requireRealEvidence: effectiveRequireRealEvidence,
     });
     const calcAbs = resolve(cwd, 'tools/wilson-calculator.html');
-    const relCalcUrl = existsSync(calcAbs)
-      ? relative(absOutDir, calcAbs).split('\\').join('/')
-      : undefined;
+    let relCalcUrl: string | undefined;
+    if (existsSync(calcAbs)) {
+      copyFileSync(calcAbs, resolve(absOutDir, 'wilson-calculator.html'));
+      relCalcUrl = './wilson-calculator.html';
+    }
     const jsonPath = resolve(absOutDir, 'eval-report.json');
     const xmlPath = resolve(absOutDir, 'eval-report.xml');
     const htmlPath = resolve(absOutDir, 'eval-report.html');
@@ -648,7 +625,7 @@ export async function generateEvalSuiteReport(
 
   const plannedCases: PlannedSuiteCase[] = [];
 
-  // Helper to run one of the 3 reference refund scenarios through Gemini 4 Carbon + AgentRecordingStore + evaluateTiered
+  // Helper to run one of the 3 reference refund scenarios through the reference agent + AgentRecordingStore + evaluateTiered
   const buildRefundReferenceCase = (cfg: {
     id: string;
     title: string;
@@ -1059,7 +1036,7 @@ export async function generateEvalSuiteReport(
     },
   });
 
-  // 8. Promoted Golden Catalog Cases (TC-001..TC-026) driven through Gemini 4 Carbon + AgentRecordingStore + evaluateTiered
+  // 8. Promoted Golden Catalog Cases (TC-001..TC-026) driven through the reference agent + AgentRecordingStore + evaluateTiered
   for (const curated of promotedCases) {
     const caseId = `golden-${curated.id.toLowerCase()}`;
     const priority: Priority =
@@ -1309,9 +1286,10 @@ export async function generateEvalSuiteReport(
 
   const report = buildSuiteReport({
     suiteName:
-      options.mode === 'nightly'
+      userConfig?.suiteName ??
+      (options.mode === 'nightly'
         ? 'Production Agent Nightly Statistical Evaluation'
-        : 'Production Agent PR Trajectory Gate',
+        : 'Production Agent PR Trajectory Gate'),
     mode: options.mode,
     target: options.target,
     budgetCapUsd: options.mode === 'nightly' ? 5.0 : 1.0,
@@ -1320,11 +1298,16 @@ export async function generateEvalSuiteReport(
     calibrationSummary,
     mutationSummary,
     selectionSummary,
+    requireRealEvidence: effectiveRequireRealEvidence,
     ...(driftSummary ? { driftSummary } : {}),
   });
 
   const calcAbs = resolve(cwd, 'tools/wilson-calculator.html');
-  const relCalcUrl = relative(absOutDir, calcAbs).split('\\').join('/');
+  let relCalcUrl: string | undefined;
+  if (existsSync(calcAbs)) {
+    copyFileSync(calcAbs, resolve(absOutDir, 'wilson-calculator.html'));
+    relCalcUrl = './wilson-calculator.html';
+  }
 
   const jsonPath = resolve(absOutDir, 'eval-report.json');
   const xmlPath = resolve(absOutDir, 'eval-report.xml');
@@ -1338,7 +1321,7 @@ export async function generateEvalSuiteReport(
   writeFileSync(xmlPath, renderJUnitXml(report), 'utf-8');
   writeFileSync(
     htmlPath,
-    renderReportHtml(report, { calculatorUrl: relCalcUrl }),
+    renderReportHtml(report, relCalcUrl ? { calculatorUrl: relCalcUrl } : undefined),
     'utf-8',
   );
   writeFileSync(mdPath, markdown, 'utf-8');

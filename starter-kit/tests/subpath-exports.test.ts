@@ -18,9 +18,10 @@ import * as wrappersPkg from 'production-agent-testing-kit/wrappers';
 import * as simulatorPkg from 'production-agent-testing-kit/simulator';
 import * as prDiffPkg from 'production-agent-testing-kit/pr-diff';
 import * as cliPkg from 'production-agent-testing-kit/cli';
+import * as refAgentPkg from 'production-agent-testing-kit/reference-agent';
 
 describe('Package Subpath Exports & v1->v2 Parity', () => {
-  it('resolves all 17 advertised package.json entrypoints with recommended v2 exports', () => {
+  it('resolves all 18 advertised package.json entrypoints with recommended v2 exports', () => {
     expect(typeof rootPkg.evaluateTraceAssertions).toBe('function');
     expect(typeof rootPkg.FaultInjector).toBe('function');
 
@@ -83,6 +84,7 @@ describe('Package Subpath Exports & v1->v2 Parity', () => {
     expect(typeof prDiffPkg.renderPrDiffCommentMarkdown).toBe('function');
 
     expect(typeof cliPkg.runCli).toBe('function');
+    expect(typeof refAgentPkg.createReferenceSupportAgent).toBe('function');
     expect(typeof cliPkg.CLI_VERSION).toBe('string');
   });
 
@@ -146,6 +148,7 @@ describe('Package Subpath Exports & v1->v2 Parity', () => {
       './simulator',
       './pr-diff',
       './cli',
+      './reference-agent',
     ];
     expect(Object.keys(pkg.exports)).toEqual(expectedSubpaths);
 

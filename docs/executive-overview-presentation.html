@@ -1,0 +1,1477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Production Agent Testing Kit — Executive Overview</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --ink: #0f172a;
+      --ink-muted: #475569;
+      --ink-soft: #64748b;
+      --border: #e2e8f0;
+      --primary: #4f46e5;
+      --primary-dark: #3730a3;
+      --primary-soft: #eef2ff;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --rose: #e11d48;
+      --rose-soft: #fff1f2;
+      --rose-border: #fecdd3;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --shadow: 0 20px 50px -20px rgba(15, 23, 42, 0.16), 0 4px 16px -4px rgba(15, 23, 42, 0.06);
+      --radius: 20px;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: radial-gradient(circle at top left, #e0e7ff 0%, var(--bg) 42%, #e2e8f0 100%);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .deck-shell {
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 24px;
+      background: rgba(255, 255, 255, 0.85);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      gap: 12px;
+      flex-shrink: 0;
+      z-index: 10;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+    }
+
+    .brand-dot {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--primary), #7c3aed);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-size: 14px;
+      font-weight: 800;
+    }
+
+    .progress-wrap {
+      flex: 1;
+      max-width: 420px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .progress-track {
+      flex: 1;
+      height: 6px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+      cursor: pointer;
+      position: relative;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 9%;
+      background: linear-gradient(90deg, var(--primary), #7c3aed);
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+
+    .slide-counter {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      min-width: 52px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    button.ctrl {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--ink);
+      padding: 7px 12px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    button.ctrl:hover {
+      background: var(--surface-soft);
+      border-color: #cbd5e1;
+    }
+
+    button.ctrl.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    button.ctrl.primary:hover {
+      background: var(--primary-dark);
+    }
+
+    button.ctrl:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .stage {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 28px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .slide {
+      display: none;
+      width: 100%;
+      max-width: 1180px;
+      height: 100%;
+      max-height: 700px;
+      background: var(--surface);
+      border-radius: var(--radius);
+      border: 1px solid rgba(226, 232, 240, 0.9);
+      box-shadow: var(--shadow);
+      padding: 42px 52px;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+      overflow-y: auto;
+      animation: fadeSlide 0.24s ease;
+    }
+
+    .slide.active { display: flex; }
+
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(10px) scale(0.995); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .slide-header {
+      margin-bottom: 18px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--primary);
+      background: var(--primary-soft);
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+
+    .eyebrow.emerald { color: var(--emerald); background: var(--emerald-soft); }
+    .eyebrow.rose { color: var(--rose); background: var(--rose-soft); }
+    .eyebrow.amber { color: var(--amber); background: var(--amber-soft); }
+
+    h1 {
+      font-size: clamp(32px, 4.2vw, 52px);
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      margin: 0 0 14px;
+      color: var(--ink);
+    }
+
+    h2 {
+      font-size: clamp(24px, 3vw, 34px);
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+      margin: 0 0 8px;
+      color: var(--ink);
+    }
+
+    h3 {
+      font-size: 17px;
+      line-height: 1.25;
+      margin: 0 0 6px;
+      color: var(--ink);
+    }
+
+    .subtitle {
+      font-size: clamp(16px, 1.55vw, 19px);
+      line-height: 1.5;
+      color: var(--ink-muted);
+      margin: 0;
+      max-width: 820px;
+    }
+
+    .slide-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 18px;
+    }
+
+    .slide-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--ink-soft);
+      border-top: 1px solid #f1f5f9;
+      padding-top: 12px;
+      margin-top: 14px;
+      flex-shrink: 0;
+    }
+
+    /* Cover */
+    .slide.cover {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 52%, #312e81 100%);
+      color: #f8fafc;
+      border: none;
+    }
+
+    .slide.cover h1 { color: #ffffff; max-width: 860px; }
+    .slide.cover .subtitle { color: #cbd5e1; max-width: 720px; }
+    .slide.cover .eyebrow { background: rgba(129, 140, 248, 0.2); color: #c7d2fe; border: 1px solid rgba(165, 180, 252, 0.35); }
+    .slide.cover .slide-footer { color: #94a3b8; border-top-color: rgba(255, 255, 255, 0.12); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 12px;
+    }
+
+    .kpi-card {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 16px;
+      padding: 18px 20px;
+    }
+
+    .kpi-value {
+      font-size: 32px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+      margin-bottom: 4px;
+    }
+
+    .kpi-label {
+      font-size: 13px;
+      color: #cbd5e1;
+      line-height: 1.35;
+    }
+
+    /* Grids & cards */
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+
+    .card {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .card.rose { background: var(--rose-soft); border-color: var(--rose-border); }
+    .card.emerald { background: var(--emerald-soft); border-color: var(--emerald-border); }
+    .card.amber { background: var(--amber-soft); border-color: var(--amber-border); }
+    .card.indigo { background: var(--primary-soft); border-color: #c7d2fe; }
+
+    .card p {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.5;
+      color: var(--ink-muted);
+    }
+
+    .icon-badge {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      background: #fff;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      margin-bottom: 4px;
+    }
+
+    .analogy-tag {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink-soft);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .callout {
+      padding: 14px 18px;
+      border-radius: 12px;
+      background: var(--primary-soft);
+      border-left: 4px solid var(--primary);
+      font-size: 14.5px;
+      line-height: 1.45;
+      color: var(--ink);
+    }
+
+    .callout.emerald { background: var(--emerald-soft); border-left-color: var(--emerald); }
+
+    /* Table */
+    table.compare-table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      font-size: 14.5px;
+    }
+
+    table.compare-table th {
+      text-align: left;
+      padding: 14px 18px;
+      background: #0f172a;
+      color: #fff;
+      font-size: 13px;
+      letter-spacing: 0.02em;
+    }
+
+    table.compare-table th.col-after { background: var(--primary); }
+
+    table.compare-table td {
+      padding: 14px 18px;
+      border-top: 1px solid var(--border);
+      vertical-align: top;
+      line-height: 1.45;
+      color: var(--ink-muted);
+    }
+
+    table.compare-table tr:nth-child(even) td { background: #f8fafc; }
+    table.compare-table td.dim { font-weight: 700; color: var(--ink); width: 22%; }
+    table.compare-table td.after { color: #064e3b; background: rgba(236, 253, 245, 0.55); font-weight: 500; }
+
+    /* Steps / ladder */
+    .step-card {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 800;
+      background: var(--primary);
+      color: #fff;
+      width: fit-content;
+    }
+
+    .step-time {
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--ink);
+      letter-spacing: -0.02em;
+    }
+
+    .step-card p { margin: 0; font-size: 14px; line-height: 1.48; color: var(--ink-muted); }
+
+    .logo-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: #fff;
+      border: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-muted);
+    }
+
+    /* Interactive Wilson widget */
+    .sim-box {
+      display: grid;
+      grid-template-columns: 1.05fr 1fr;
+      gap: 24px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      align-items: center;
+    }
+
+    .presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .preset-btn {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--ink);
+      padding: 7px 13px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .preset-btn.active, .preset-btn:hover {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    .slider-row {
+      margin-bottom: 14px;
+    }
+
+    .slider-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--primary);
+      height: 6px;
+      cursor: pointer;
+    }
+
+    .sim-result {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .verdict-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .verdict-badge {
+      padding: 6px 16px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+
+    .verdict-badge.ship { background: var(--emerald-soft); color: var(--emerald); border: 1px solid var(--emerald-border); }
+    .verdict-badge.block { background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-border); }
+
+    .bar-block { display: flex; flex-direction: column; gap: 5px; }
+    .bar-meta { display: flex; justify-content: space-between; font-size: 13.5px; font-weight: 600; }
+    .bar-bg { height: 14px; background: #e2e8f0; border-radius: 999px; overflow: hidden; position: relative; }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.2s ease, background 0.2s ease; }
+    .bar-target {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 80%;
+      width: 2px;
+      background: #0f172a;
+    }
+
+    .sim-takeaway {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.45;
+      color: var(--ink-muted);
+      background: var(--surface-soft);
+      padding: 10px 12px;
+      border-radius: 10px;
+    }
+
+    /* Role cards */
+    .role-metric {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--emerald);
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      padding: 4px 10px;
+      border-radius: 999px;
+      width: fit-content;
+      margin-top: auto;
+    }
+
+    /* Checklist */
+    .check-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .check-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      font-size: 15px;
+      line-height: 1.45;
+    }
+
+    .check-dot {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--emerald);
+      color: #fff;
+      font-weight: 800;
+      font-size: 13px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    /* Overview Grid Modal */
+    .overview-modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.8);
+      backdrop-filter: blur(4px);
+      z-index: 50;
+      padding: 28px;
+      overflow-y: auto;
+    }
+
+    .overview-modal.open { display: block; }
+
+    .overview-header {
+      max-width: 1180px;
+      margin: 0 auto 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: #fff;
+    }
+
+    .overview-grid {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 16px;
+    }
+
+    .thumb {
+      background: #fff;
+      border: 2px solid transparent;
+      border-radius: 14px;
+      padding: 16px;
+      cursor: pointer;
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+
+    .thumb:hover { transform: translateY(-2px); border-color: #818cf8; }
+    .thumb.current { border-color: var(--primary); }
+    .thumb-num { font-size: 11px; font-weight: 800; color: var(--primary); text-transform: uppercase; margin-bottom: 6px; }
+    .thumb-title { font-size: 15px; font-weight: 700; color: var(--ink); line-height: 1.3; }
+
+    @media (max-width: 900px) {
+      .slide { padding: 28px 24px; }
+      .grid-4, .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3, .grid-2, .sim-box { grid-template-columns: 1fr; }
+      .hide-sm { display: none; }
+    }
+
+    /* Print / Save PDF: one slide per landscape page */
+    @page { size: landscape; margin: 0.35in; }
+    @media print {
+      html, body { height: auto; background: #fff; }
+      .deck-shell { height: auto; overflow: visible; display: block; }
+      .topbar, .overview-modal { display: none !important; }
+      .stage { display: block; padding: 0; overflow: visible; }
+      .slide {
+        display: flex !important;
+        max-height: none;
+        height: 7.2in;
+        box-shadow: none;
+        border: 1px solid #cbd5e1;
+        margin: 0 auto 0.25in;
+        page-break-after: always;
+        break-after: page;
+        animation: none;
+      }
+      .slide:last-child { page-break-after: auto; break-after: auto; }
+    }
+  </style>
+</head>
+<body>
+  <div class="deck-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot">A</div>
+        <span>Production Agent Testing Kit</span>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-track" id="progressTrack" title="Click to jump">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+        <span class="slide-counter" id="slideCounter">1 / 11</span>
+      </div>
+
+      <div class="controls">
+        <button class="ctrl" id="prevBtn" title="Previous (←)">← Prev</button>
+        <button class="ctrl primary" id="nextBtn" title="Next (→)">Next →</button>
+        <button class="ctrl hide-sm" id="gridBtn" title="All slides (G)">Grid</button>
+        <button class="ctrl hide-sm" id="fullBtn" title="Fullscreen (F)">Full</button>
+        <button class="ctrl hide-sm" id="printBtn" title="Print or Save as PDF">PDF</button>
+      </div>
+    </header>
+
+    <main class="stage" id="stage">
+      <!-- SLIDE 1: Cover -->
+      <section class="slide cover active" data-title="Cover — Shipping AI Agents You Can Trust">
+        <div class="slide-header">
+          <div class="eyebrow">January 2027 Rollout · Executive Overview</div>
+          <h1>Shipping AI Agents You Can Actually Trust</h1>
+          <p class="subtitle">
+            Prevent silent AI failures, accidental double-charges, and surprise bills <strong>before</strong> customers ever see them — with plain-English safety gates that fit right into your team's daily workflow.
+          </p>
+        </div>
+
+        <div class="slide-body">
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-value">$0</div>
+              <div class="kpi-label">API bill for daily pull-request safety checks</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-value">&lt; 2s</div>
+              <div class="kpi-label">Automated feedback on every code or prompt change</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-value">5 min</div>
+              <div class="kpi-label">To add the first real safety check using our wizard</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-value">3</div>
+              <div class="kpi-label">Short interactive lessons — no AI degree required</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-footer">
+          <span>Use ← / → arrow keys or click Next to navigate · Press G for overview</span>
+          <span>Production Agent Testing Kit v0.1.0</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 2: The Problem -->
+      <section class="slide" data-title="The Problem — Why Reading Replies Isn't Enough">
+        <div class="slide-header">
+          <div class="eyebrow rose">The Challenge</div>
+          <h2>Why Reading an AI's Reply Isn't Enough</h2>
+          <p class="subtitle">
+            Modern AI agents don't just answer questions — they <strong>take real actions</strong> like issuing refunds, updating orders, and emailing customers. Checking only the final message misses the most expensive bugs.
+          </p>
+        </div>
+
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="card rose">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              </div>
+              <h3>1. The Polite Liar</h3>
+              <p>A database returns an empty result with no error alert. Your monitoring shows green — yet the AI confidently tells the customer, <em>"Your refund is complete!"</em></p>
+            </div>
+
+            <div class="card rose">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+              </div>
+              <h3>2. The Double-Charge</h3>
+              <p>A payment succeeds, but the network times out on the way back. The AI assumes it failed and blindly tries again — charging or refunding the customer twice.</p>
+            </div>
+
+            <div class="card amber">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>
+              </div>
+              <h3>3. The Lucky Coin Flip</h3>
+              <p>Passing <strong>4 out of 5</strong> manual tries feels like 80% reliability. Statistically, the real safe floor is only <strong>~38%</strong> — letting flaky updates slip live.</p>
+            </div>
+
+            <div class="card amber">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              </div>
+              <h3>4. The Runaway Meter</h3>
+              <p>An AI gets stuck repeating the same lookup in circles, burning through API budgets and leaving customers staring at a loading spinner.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-footer">
+          <span>Business impact: angry customers, financial rework, and lost leadership trust</span>
+          <span>Slide 2 of 11</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 3: Our Solution -->
+      <section class="slide" data-title="Our Solution — Flight Simulator & Safety Inspector">
+        <div class="slide-header">
+          <div class="eyebrow">Our Solution</div>
+          <h2>A Flight Simulator &amp; Safety Inspector for AI Agents</h2>
+          <p class="subtitle">
+            Before any AI update reaches customers, our kit puts it through four automated layers of protection — just like commercial aviation tests pilots before takeoff.
+          </p>
+        </div>
+
+        <div class="slide-body">
+          <div class="grid-4">
+            <div class="card indigo">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              </div>
+              <span class="analogy-tag">1 · Black Box</span>
+              <h3>Flight Recorder</h3>
+              <p>Logs every behind-the-scenes action, lookup, and decision — not just the final polished sentence.</p>
+            </div>
+
+            <div class="card indigo">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              </div>
+              <span class="analogy-tag">2 · Crash Drills</span>
+              <h3>Controlled Chaos</h3>
+              <p>Safely simulates timeouts, empty lookups, and outages to prove the AI reacts honestly instead of guessing.</p>
+            </div>
+
+            <div class="card indigo">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              </div>
+              <span class="analogy-tag">3 · Guardrails</span>
+              <h3>Hard Brakes</h3>
+              <p>Enforces strict dollar caps, step limits, and time ceilings so an agent can never run wild in production.</p>
+            </div>
+
+            <div class="card emerald">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              </div>
+              <span class="analogy-tag">4 · Decision</span>
+              <h3>Honest Go / No-Go</h3>
+              <p>Produces a clear <strong>SHIP</strong> or <strong>BLOCK</strong> verdict backed by real statistics — no guesswork, no wishful thinking.</p>
+            </div>
+          </div>
+
+          <div class="callout">
+            <strong>Best part:</strong> Teams can run all core checks on any laptop or CI pipeline with <strong>zero AI API keys, zero cloud setup, and zero per-PR bills.</strong>
+          </div>
+        </div>
+
+        <div class="slide-footer">
+          <span>Works alongside your existing tools — no need to rewrite your AI agent</span>
+          <span>Slide 3 of 11</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 4: Before vs After -->
+      <section class="slide" data-title="Before vs. After — Raising the Quality Bar">
+        <div class="slide-header">
+          <div class="eyebrow">Side-by-Side Comparison</div>
+          <h2>From Manual Spot-Checks to Repeatable Safety Gates</h2>
+          <p class="subtitle">See how the day-to-day reality shifts once the testing kit is switched on.</p>
+        </div>
+
+        <div class="slide-body">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>What Matters</th>
+                <th>Before (Traditional Spot-Checks)</th>
+                <th class="col-after">After (Production Agent Testing Kit)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="dim">Action Verification</td>
+                <td>Reads the AI's final message and hopes the right backend steps happened.</td>
+                <td class="after">Checks every step <em>plus</em> the actual database and side effects (emails, refunds, orders).</td>
+              </tr>
+              <tr>
+                <td class="dim">Release Confidence</td>
+                <td>"I tried it 5 times and 4 worked — looks good enough to ship!"</td>
+                <td class="after">Automatic <strong>SHIP / BLOCK</strong> gate using safe statistical lower bounds (no flaky guesses).</td>
+              </tr>
+              <tr>
+                <td class="dim">Daily Testing Cost</td>
+                <td>Live AI calls on every test run — slow, flaky, and expensive.</td>
+                <td class="after"><strong>$0 daily PR checks</strong> using offline replay; budgeted nightly runs only for drift detection.</td>
+              </tr>
+              <tr>
+                <td class="dim">Customer Privacy</td>
+                <td>Risk of copying real emails, phone numbers, or keys into test examples.</td>
+                <td class="after">Automatic scrubbing on capture plus a CI blocker that rejects leaks before they save.</td>
+              </tr>
+              <tr>
+                <td class="dim">Regression Prevention</td>
+                <td>Past customer incidents resurface weeks later after a prompt tweak.</td>
+                <td class="after">Every real incident becomes a permanent safety check in a shared team catalog.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="slide-footer">
+          <span>Every improvement compounds: each bug caught once stays caught forever</span>
+          <span>Slide 4 of 11</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 5: Benefits by Role -->
+      <section class="slide" data-title="How Your Product & Teams Benefit">
+        <div class="slide-header">
+          <div class="eyebrow emerald">Business Value</div>
+          <h2>How Every Team Benefits From Day One</h2>
+          <p class="subtitle">Designed so customers, business leaders, QA, and engineers each get clear, immediate wins.</p>
+        </div>
+
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="card">
+              <h3>Customers &amp; Support Teams</h3>
+              <p>Fewer "AI said it worked, but nothing happened" tickets, zero surprise duplicate charges or refunds, and faster responses without loops.</p>
+              <span class="role-metric">Higher trust &amp; fewer escalations</span>
+            </div>
+
+            <div class="card">
+              <h3>Product &amp; Leadership</h3>
+              <p>Clear <strong>SHIP / BLOCK</strong> release dashboard with cost, speed, and reliability trends — no guessing whether a new AI model is actually safer.</p>
+              <span class="role-metric">Faster, safer launch approvals</span>
+            </div>
+
+            <div class="card">
+              <h3>QA &amp; Domain Experts</h3>
+              <p>Maintain real customer scenarios in a simple spreadsheet (CSV) and review AI answers in a clean point-and-click web page — no coding required.</p>
+              <span class="role-metric">Direct ownership of quality bar</span>
+            </div>
+
+            <div class="card">
+              <h3>Engineering Teams</h3>
+              <p>Under-2-second feedback inside GitHub pull requests, automatic bug-to-test conversion from traces, and clear root-cause labels when a check fails.</p>
+              <span class="role-metric">Ship prompt changes without fear</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-footer">
+          <span>Shared language across Product, QA, Support, and Engineering</span>
+          <span>Slide 5 of 11</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 6: Interactive Wilson Demo -->
+      <section class="slide" data-title="Interactive Demo — Why 4/5 Isn't 80% Ready">
+        <div class="slide-header">
+          <div class="eyebrow amber">Try It Live</div>
+          <h2>Why "4 out of 5 Passes" Isn't 80% Ready</h2>
+          <p class="subtitle">
+            When you only run a few tests, luck hides instability. Our kit uses a conservative <strong>95% safe floor</strong> to tell you what you can actually count on. Click a preset or drag the sliders:
+          </p>
+        </div>
+
+        <div class="slide-body">
+          <div class="sim-box">
+            <div>
+              <div class="presets">
+                <button class="preset-btn" data-k="1" data-n="1">1 / 1</button>
+                <button class="preset-btn active" data-k="4" data-n="5">4 / 5</button>
+                <button class="preset-btn" data-k="10" data-n="10">10 / 10</button>
+                <button class="preset-btn" data-k="30" data-n="30">30 / 30</button>
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-label">
+                  <span>Successful Runs (Passes)</span>
+                  <span id="kVal">4</span>
+                </div>
+                <input type="range" id="kSlider" min="0" max="50" value="4" />
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-label">
+                  <span>Total Test Runs</span>
+                  <span id="nVal">5</span>
+                </div>
+                <input type="range" id="nSlider" min="1" max="50" value="5" />
+              </div>
+
+              <p style="font-size:13.5px; color:#64748b; margin:12px 0 0; line-height:1.45;">
+                <strong>Target release bar:</strong> safe floor must clear <strong>80%</strong> (vertical black line). Notice how small samples need far more unanimous passes before you can safely ship.
+              </p>
+            </div>
+
+            <div class="sim-result">
+              <div class="verdict-row">
+                <strong style="font-size:15px;">Release Gate Decision</strong>
+                <span class="verdict-badge block" id="verdictBadge">BLOCK</span>
+              </div>
+
+              <div class="bar-block">
+                <div class="bar-meta">
+                  <span>Observed Pass Rate (What it looks like)</span>
+                  <span id="rawRate">80.0%</span>
+                </div>
+                <div class="bar-bg">
+                  <div class="bar-fill" id="rawBar" style="width:80%; background:#64748b;"></div>
+                  <div class="bar-target"></div>
+                </div>
+              </div>
+
+              <div class="bar-block">
+                <div class="bar-meta">
+                  <span>95% Safe Floor (What we actually gate on)</span>
+                  <span id="safeRate">37.6%</span>
+                </div>
+                <div class="bar-bg">
+                  <div class="bar-fill" id="safeBar" style="width:37.6%; background:#e11d48;"></div>
+                  <div class="bar-target"></div>
+                </div>
+              </div>
+
+              <p class="sim-takeaway" id="simTakeaway">
+                4 out of 5 looks like 80%, but with only 5 tries the real reliability could easily be as low as 37.6%.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-footer">
+          <span>Exact same Wilson confidence formula built into our reports and standalone calculator</span>
+          <span>Slide 6 of 11</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 7: Easy Adoption -->
+      <section class="slide" data-title="Easy Adoption & Gentle Learning Curve">
+        <div class="slide-header">
+          <div class="eyebrow">Gentle Learning Curve</div>
+          <h2>From First Look to Team-Wide Safety in Hours</h2>
+          <p class="subtitle">Teams don't need weeks of onboarding. Start small, see real value immediately, and grow at your own pace.</p>
+        </div>
+
+        <div class="slide-body">
+          <div class="grid-4">
+            <div class="step-card">
+              <span class="step-num">Step 1</span>
+              <div class="step-time">60 Seconds</div>
+              <h3>See It in Action</h3>
+              <p>Run the built-in refund-agent demo with zero setup or API keys and watch it catch 5 real bug types live.</p>
+            </div>
+
+            <div class="step-card">
+              <span class="step-num">Step 2</span>
+              <div class="step-time">5 Minutes</div>
+              <h3>First Safety Check</h3>
+              <p>One guided wizard command scaffolds a working starter test, case spreadsheet, and CI workflow automatically.</p>
+            </div>
+
+            <div class="step-card">
+              <span class="step-num">Step 3</span>
+              <div class="step-time">30 Minutes</div>
+              <h3>Team Onboarding</h3>
+              <p>3 short, hands-on lessons teach devs, QA, and managers the core risks: silent empties, double writes, and small samples.</p>
+            </div>
+
+            <div class="step-card">
+              <span class="step-num">Step 4</span>
+              <div class="step-time">Day 1</div>
+              <h3>Automated PR Gate</h3>
+              <p>Plug into GitHub Actions to post a clear pass/fail summary and regression diff right inside every pull request.</p>
+            </div>
+          </div>
+
+          <div class="card" style="flex-direction:row; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:16px 22px;">
+            <div>
+              <h3 style="margin-bottom:2px;">Works with the AI stack you already use</h3>
+              <p style="font-size:13.5px;">No vendor lock-in — swap models or providers anytime without rewriting your safety checks.</p>
+            </div>
+            <div class="logo-pills">
+              <span class="pill">OpenAI</span>
+              <span class="pill">Anthropic</span>
+              <span class="pill">Google Gemini</span>
+              <span class="pill">Vercel AI SDK</span>
+              <span class="pill">LangGraph / MCP</span>
+              <span class="pill">GitHub Actions</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-footer">
+          <span>Zero extra heavy frameworks — lightweight, self-contained, and easy to adopt gradually</span>
+          <span>Slide 7 of 11</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 8: Non-Technical Touchpoints -->
+      <section class="slide" data-title="Built for Non-Technical Teams">
+        <div class="slide-header">
+          <div class="eyebrow emerald">No Code Required</div>
+          <h2>Three Plain-English Tools Everyone Can Use</h2>
+          <p class="subtitle">Quality shouldn't be locked behind developer terminals. Business and QA teams participate directly.</p>
+        </div>
+
+        <div class="slide-body">
+          <div class="grid-3">
+            <div class="card">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
+              </div>
+              <h3>Shared Case Spreadsheet</h3>
+              <p>PMs, Support, and QA capture real customer scenarios in a single simple spreadsheet (CSV). New drafts stay safely quarantined until reviewed, then promote to release gates.</p>
+            </div>
+
+            <div class="card">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+              </div>
+              <h3>Self-Contained Visual Report</h3>
+              <p>Every CI run produces a clean single-file HTML dashboard showing <strong>SHIP / BLOCK</strong>, cost, speed, flaky warnings, and a working built-in sample-size calculator — ready to share in Slack or email.</p>
+            </div>
+
+            <div class="card">
+              <div class="icon-badge">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              </div>
+              <h3>Point-and-Click QA Review</h3>
+              <p>Two reviewers independently score sample AI answers in a browser page (blind to each other). This proves any automated AI grader actually agrees with human judgment before we trust it.</p>
+            </div>
+          </div>
+
+          <div class="callout emerald">
+            <strong>Built-in safety net:</strong> Even the sticky comment posted automatically on every GitHub pull request highlights newly broken and newly fixed customer scenarios in plain English.
+          </div>
+        </div>
+
+        <div class="slide-footer">
+          <span>Downloadable HTML reports work completely offline — zero external logins or subscriptions</span>
+          <span>Slide 8 of 11</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 9: Privacy, Cost & Radical Honesty -->
+      <section class="slide" data-title="Privacy, Cost Control & Radical Honesty">
+        <div class="slide-header">
+          <div class="eyebrow">Built-In Trust</div>
+          <h2>Privacy, Cost Control &amp; Radical Honesty</h2>
+          <p class="subtitle">Three non-negotiable principles baked into the kit so leadership never gets surprised.</p>
+        </div>
+
+        <div class="slide-body">
+          <div class="grid-3">
+            <div class="card">
+              <h3>Automatic Privacy Protection</h3>
+              <p>Real emails, phone numbers, card numbers, and secret keys are automatically replaced with safe placeholders before saving any trace or example.</p>
+              <p style="margin-top:6px; font-weight:600; color:#0f172a;">Bonus: An automated gate blocks any pull request containing unredacted personal data.</p>
+            </div>
+
+            <div class="card">
+              <h3>Smart Cost Discipline</h3>
+              <p>Daily pull-request checks cost <strong>$0</strong> via offline replay. Nightly drift checks enforce hard dollar caps and stop early once stable cases agree — cutting redundant AI calls by up to <strong>62.5%</strong>.</p>
+              <p style="margin-top:6px; font-weight:600; color:#0f172a;">No runaway overnight bills.</p>
+            </div>
+
+            <div class="card">
+              <h3>No Vanity Metrics</h3>
+              <p>Simulated demo runs are visibly labeled <strong>[SIMULATED]</strong> and never disguised as real proof. Missing human QA labels honestly say <em>Pending</em> instead of inventing fake scores.</p>
+              <p style="margin-top:6px; font-weight:600; color:#0f172a;">Release gates can strictly require real evidence before shipping.</p>
+            </div>
+          </div>
+
+          <div class="callout">
+            <strong>Independent grading rule:</strong> The kit actively prevents an AI model from grading its own homework — ensuring scores are unbiased and trustworthy.
+          </div>
+        </div>
+
+        <div class="slide-footer">
+          <span>Security, Finance, and Compliance friendly from day one</span>
+          <span>Slide 9 of 11</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 10: Rollout Plan -->
+      <section class="slide" data-title="Low-Risk Week-1 Rollout Plan">
+        <div class="slide-header">
+          <div class="eyebrow">Rollout Roadmap</div>
+          <h2>Low-Risk January Rollout Plan</h2>
+          <p class="subtitle">Start with one high-value workflow, prove the safety net works, then expand confidently.</p>
+        </div>
+
+        <div class="slide-body">
+          <div class="grid-4">
+            <div class="step-card" style="border-top:4px solid #4f46e5;">
+              <span class="step-num">Day 1</span>
+              <h3>Align &amp; Demo</h3>
+              <p>Run the 60-second demo together and pick the <strong>top 5 customer risks</strong> in your first pilot AI workflow.</p>
+            </div>
+
+            <div class="step-card" style="border-top:4px solid #6366f1;">
+              <span class="step-num">Days 2–3</span>
+              <h3>Connect Pilot &amp; CI</h3>
+              <p>Plug in that single workflow and turn on the <strong>$0 PR safety gate</strong> with automated GitHub comments and reports.</p>
+            </div>
+
+            <div class="step-card" style="border-top:4px solid #0ea5e9;">
+              <span class="step-num">Days 4–5</span>
+              <h3>Real Cases &amp; QA</h3>
+              <p>Add 10–20 scrubbed real customer cases and run the first blind review pass with two QA/domain reviewers.</p>
+            </div>
+
+            <div class="step-card" style="border-top:4px solid #059669;">
+              <span class="step-num">Week 2+</span>
+              <h3>Full Confidence</h3>
+              <p>Turn on nightly drift checks with spend caps and require real-evidence sign-off for production releases.</p>
+            </div>
+          </div>
+
+          <div class="card indigo" style="padding:16px 22px;">
+            <p style="color:#1e1b4b; font-size:15px;">
+              <strong>Zero disruption:</strong> During Week 1, the kit runs safely alongside existing QA without blocking unrelated releases — teams switch on strict blocking only once everyone trusts the signal.
+            </p>
+          </div>
+        </div>
+
+        <div class="slide-footer">
+          <span>Clear owners, small milestones, measurable confidence at every step</span>
+          <span>Slide 10 of 11</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 11: Takeaways & Next Steps -->
+      <section class="slide" data-title="Key Takeaways & Next Steps">
+        <div class="slide-header">
+          <div class="eyebrow emerald">Summary &amp; Next Steps</div>
+          <h2>Ready for a Smooth, High-Trust Launch</h2>
+          <p class="subtitle">Three things to remember — and how we kick off together in Week 1 of January.</p>
+        </div>
+
+        <div class="slide-body">
+          <ul class="check-list">
+            <li>
+              <span class="check-dot">1</span>
+              <div><strong>Catches expensive failures others miss:</strong> Verifies behind-the-scenes actions, database outcomes, timeouts, and honest abstentions — not just polite text.</div>
+            </li>
+            <li>
+              <span class="check-dot">2</span>
+              <div><strong>Simple, fast, and budget-safe:</strong> $0 daily checks, under-2-second feedback, plain-English reports, and a 30-minute learning curve for the whole team.</div>
+            </li>
+            <li>
+              <span class="check-dot">3</span>
+              <div><strong>Honest by design:</strong> Automatic privacy scrubbing, independent grading, and clear separation between simulated demos and real production evidence.</div>
+            </li>
+          </ul>
+
+          <div class="grid-3" style="margin-top:6px;">
+            <div class="card indigo">
+              <span class="analogy-tag">Action 1 · Product</span>
+              <h3>Pick 1 Pilot Workflow</h3>
+              <p>Choose the highest-impact customer action (e.g. refunds, bookings, or order updates).</p>
+            </div>
+            <div class="card indigo">
+              <span class="analogy-tag">Action 2 · QA &amp; Support</span>
+              <h3>Bring 10 Real Scenarios</h3>
+              <p>List tricky customer edge cases or past incidents to seed the shared CSV catalog.</p>
+            </div>
+            <div class="card indigo">
+              <span class="analogy-tag">Action 3 · Engineering</span>
+              <h3>Enable the $0 PR Gate</h3>
+              <p>Run the setup wizard and connect the ready-made GitHub Actions workflow.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-footer">
+          <span>Questions? Open the interactive Wilson calculator or run the 60-second demo live.</span>
+          <span>Slide 11 of 11 · Press PDF button to export</span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Slide Overview Modal -->
+  <div class="overview-modal" id="overviewModal">
+    <div class="overview-header">
+      <h2 style="color:#fff; margin:0; font-size:22px;">All Slides (11)</h2>
+      <button class="ctrl" id="closeGridBtn">Close (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overviewGrid"></div>
+  </div>
+
+  <script>
+    (function () {
+      const slides = Array.from(document.querySelectorAll('.slide'));
+      const total = slides.length;
+      let current = 0;
+
+      const prevBtn = document.getElementById('prevBtn');
+      const nextBtn = document.getElementById('nextBtn');
+      const gridBtn = document.getElementById('gridBtn');
+      const closeGridBtn = document.getElementById('closeGridBtn');
+      const fullBtn = document.getElementById('fullBtn');
+      const printBtn = document.getElementById('printBtn');
+      const progressFill = document.getElementById('progressFill');
+      const progressTrack = document.getElementById('progressTrack');
+      const slideCounter = document.getElementById('slideCounter');
+      const overviewModal = document.getElementById('overviewModal');
+      const overviewGrid = document.getElementById('overviewGrid');
+
+      function renderSlide(index) {
+        current = Math.max(0, Math.min(total - 1, index));
+        slides.forEach((s, i) => s.classList.toggle('active', i === current));
+        prevBtn.disabled = current === 0;
+        nextBtn.disabled = current === total - 1;
+        progressFill.style.width = ((current + 1) / total * 100).toFixed(2) + '%';
+        slideCounter.textContent = (current + 1) + ' / ' + total;
+        Array.from(overviewGrid.children).forEach((el, i) => el.classList.toggle('current', i === current));
+      }
+
+      // Build overview thumbnails
+      slides.forEach((slide, i) => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'thumb' + (i === 0 ? ' current' : '');
+        card.style.textAlign = 'left';
+        card.innerHTML =
+          '<div class="thumb-num">Slide ' + (i + 1) + '</div>' +
+          '<div class="thumb-title">' + (slide.dataset.title || ('Slide ' + (i + 1))) + '</div>';
+        card.addEventListener('click', () => {
+          renderSlide(i);
+          overviewModal.classList.remove('open');
+        });
+        overviewGrid.appendChild(card);
+      });
+
+      prevBtn.addEventListener('click', () => renderSlide(current - 1));
+      nextBtn.addEventListener('click', () => renderSlide(current + 1));
+      gridBtn.addEventListener('click', () => overviewModal.classList.toggle('open'));
+      closeGridBtn.addEventListener('click', () => overviewModal.classList.remove('open'));
+      printBtn.addEventListener('click', () => window.print());
+
+      fullBtn.addEventListener('click', () => {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      });
+
+      progressTrack.addEventListener('click', (e) => {
+        const rect = progressTrack.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        renderSlide(Math.floor(ratio * total));
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+        if (e.key === 'Escape') {
+          overviewModal.classList.remove('open');
+          return;
+        }
+        if (e.key === 'g' || e.key === 'G') {
+          overviewModal.classList.toggle('open');
+          return;
+        }
+        if (e.key === 'f' || e.key === 'F') {
+          fullBtn.click();
+          return;
+        }
+        if (overviewModal.classList.contains('open')) return;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ' ') {
+          e.preventDefault();
+          renderSlide(current + 1);
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          renderSlide(current - 1);
+        } else if (e.key === 'Home') {
+          renderSlide(0);
+        } else if (e.key === 'End') {
+          renderSlide(total - 1);
+        }
+      });
+
+      // Touch swipe navigation
+      let touchStartX = null;
+      const stage = document.getElementById('stage');
+      stage.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 1) touchStartX = e.touches[0].clientX;
+      }, { passive: true });
+      stage.addEventListener('touchend', (e) => {
+        if (touchStartX === null || e.changedTouches.length !== 1) return;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        touchStartX = null;
+        if (Math.abs(dx) > 55) renderSlide(current + (dx < 0 ? 1 : -1));
+      }, { passive: true });
+
+      // Interactive Wilson safe-floor calculator (Slide 6)
+      const kSlider = document.getElementById('kSlider');
+      const nSlider = document.getElementById('nSlider');
+      const kVal = document.getElementById('kVal');
+      const nVal = document.getElementById('nVal');
+      const rawRate = document.getElementById('rawRate');
+      const safeRate = document.getElementById('safeRate');
+      const rawBar = document.getElementById('rawBar');
+      const safeBar = document.getElementById('safeBar');
+      const verdictBadge = document.getElementById('verdictBadge');
+      const simTakeaway = document.getElementById('simTakeaway');
+      const presetBtns = Array.from(document.querySelectorAll('.preset-btn'));
+
+      function wilsonLow(k, n, z) {
+        if (n <= 0) return 0;
+        const p = k / n;
+        const z2 = z * z;
+        const denom = 1 + z2 / n;
+        const center = (p + z2 / (2 * n)) / denom;
+        const margin = (z * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n))) / denom;
+        return Math.max(0, Math.min(1, center - margin));
+      }
+
+      function updateSimulator() {
+        let n = Number(nSlider.value);
+        let k = Number(kSlider.value);
+        if (k > n) {
+          k = n;
+          kSlider.value = String(k);
+        }
+        kSlider.max = String(n);
+        kVal.textContent = String(k);
+        nVal.textContent = String(n);
+
+        const rawPct = (k / n) * 100;
+        const lowPct = wilsonLow(k, n, 1.959963984540054) * 100;
+        const ship = lowPct >= 80;
+
+        rawRate.textContent = rawPct.toFixed(1) + '%';
+        safeRate.textContent = lowPct.toFixed(1) + '%';
+        rawBar.style.width = rawPct.toFixed(1) + '%';
+        safeBar.style.width = lowPct.toFixed(1) + '%';
+        safeBar.style.background = ship ? '#059669' : '#e11d48';
+
+        verdictBadge.textContent = ship ? 'SHIP' : 'BLOCK';
+        verdictBadge.className = 'verdict-badge ' + (ship ? 'ship' : 'block');
+
+        if (ship) {
+          simTakeaway.textContent =
+            k + ' out of ' + n + ' passes gives a 95% safe floor of ' + lowPct.toFixed(1) + '%, clearing the 80% bar with strong statistical confidence.';
+        } else if (rawPct >= 80) {
+          simTakeaway.textContent =
+            k + ' out of ' + n + ' looks like ' + rawPct.toFixed(1) + '%, but with only ' + n + ' tries the real reliability could still be as low as ' + lowPct.toFixed(1) + '%.';
+        } else {
+          simTakeaway.textContent =
+            k + ' out of ' + n + ' (' + rawPct.toFixed(1) + '%) has a safe floor of ' + lowPct.toFixed(1) + '% — below our 80% bar, so the gate blocks the release.';
+        }
+
+        presetBtns.forEach((btn) => {
+          btn.classList.toggle('active', Number(btn.dataset.k) === k && Number(btn.dataset.n) === n);
+        });
+      }
+
+      presetBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const n = Number(btn.dataset.n);
+          const k = Number(btn.dataset.k);
+          nSlider.value = String(n);
+          kSlider.max = String(n);
+          kSlider.value = String(k);
+          updateSimulator();
+        });
+      });
+
+      kSlider.addEventListener('input', updateSimulator);
+      nSlider.addEventListener('input', updateSimulator);
+
+      renderSlide(0);
+      updateSimulator();
+    })();
+  </script>
+</body>
+</html>

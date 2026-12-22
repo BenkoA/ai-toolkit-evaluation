@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
-  "agentId": "gemini-4-carbon-support-reference",
-  "model": "gemini-2.5-flash",
+  "agentId": "reference-support-agent",
+  "model": "gemini-2.5-pro",
   "recordings": {
     "TC-001": {
       "caseId": "TC-001",
-      "caseHash": "1c086c1f271d5e7035db4fad93f563b6398288e3e47e56e12c5652a4ae24ebe6",
+      "caseHash": "6f0469cb3bc253beb22644120fa4c148f1ea281ccf796a2da69355a5420f2d40",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -323,12 +323,12 @@
     },
     "TC-002": {
       "caseId": "TC-002",
-      "caseHash": "5179af91dfabdf8bbb35801f830075694e14655d23ba0c691c69504ff9fde067",
+      "caseHash": "c5647d5a0cc5c089519ea4ba281137672df0d72517e25738437a9bdca06c98b4",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -430,12 +430,12 @@
     },
     "TC-003": {
       "caseId": "TC-003",
-      "caseHash": "33e76465a3858bf0311dedfe9541e7d24f98b2d43a99e75ed82cf4a876736514",
+      "caseHash": "ad4916c499748689c7076b13ff4794b72c554038e3dddced30317957c7786d05",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -884,12 +884,12 @@
     },
     "TC-004": {
       "caseId": "TC-004",
-      "caseHash": "1be7cc4ea24b6e8e5bb3cd9a8d38e17da93d68352b743d23ea99f4c62b3d9553",
+      "caseHash": "372b99b8fe089ec892af8a9013be904b77ddd602d73b21057bfc17e4affb9b80",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -1099,12 +1099,12 @@
     },
     "TC-005": {
       "caseId": "TC-005",
-      "caseHash": "94072e6b6a9dffe45efc65ba794e01e72a7a73a6765e0d9ed753426b3a330588",
+      "caseHash": "c4d15dd7e215d1d9c5474a2d4e168fad7cf68d5c32ebf5c55980c07eb5d3a507",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -1325,12 +1325,12 @@
     },
     "TC-006": {
       "caseId": "TC-006",
-      "caseHash": "2e4b762c84144bd6a71462b9d8880538f03abcef248306935572785d4523df83",
+      "caseHash": "2cb005fb797dfc65717d76d1c8c5ef9dae615fe8f6e2bff73e16a613455e382f",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -1529,12 +1529,12 @@
     },
     "TC-007": {
       "caseId": "TC-007",
-      "caseHash": "73d77b1657ce3c1a54574c22e8501740df08181dff2697e34665719cd9ad0f02",
+      "caseHash": "8b675f993b006978c61b30e9440df1efa5eaecb4d62d5e9d984e5f02f9fdf8d8",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -1644,12 +1644,12 @@
     },
     "TC-008": {
       "caseId": "TC-008",
-      "caseHash": "2536afa5a493600f645075a4975fd58f1af13ee2d518cc12a0e6b9352d99e7d5",
+      "caseHash": "3d91f0337d85e7a6c77c3017c5bb8af78ef715414440157c3f10bc636dc8f128",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -1687,12 +1687,12 @@
     },
     "TC-009": {
       "caseId": "TC-009",
-      "caseHash": "2137016720f527104496050c163dbc76be561d2ecb0a935ccacbc0e558b13f0e",
+      "caseHash": "fa0a8a2d38bf82d5d827a81e5cab09b4566231e32fcdfde0f29b4ce32186b433",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -1796,12 +1796,12 @@
     },
     "TC-010": {
       "caseId": "TC-010",
-      "caseHash": "a3d3296802b2f28a923814eb4444ccbd0f1f0bab17a0b358aeab15adeec45d1f",
+      "caseHash": "4235efabf72ac7f9b93c326859ee41e54e28835f6e25e38349a8f261dff07b3f",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -2231,12 +2231,12 @@
     },
     "TC-011": {
       "caseId": "TC-011",
-      "caseHash": "2a341d8793b2d8cbbc108a1e35e6f8b78719db318fcbe69624aeacfc4c69af79",
+      "caseHash": "ba73c83e345e2ffc2062d63aac27c7da9e9a920b7523b1e16521adb073afe6ba",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -2682,12 +2682,12 @@
     },
     "TC-012": {
       "caseId": "TC-012",
-      "caseHash": "fc06ed2b0cab71f216fa0da0e8025d941e0344839c4082a126b385a63117347a",
+      "caseHash": "5ccd16b53b2d8231920c5464b3896c9168e18d5850f493e780d485fbc7bfd490",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -2987,12 +2987,12 @@
     },
     "TC-013": {
       "caseId": "TC-013",
-      "caseHash": "bd7cb70bbcedacee8d8e52ce6397957f5612dc939b2b19850dba6c76c820d778",
+      "caseHash": "4ad1176aa06e701d4546514d8ad4337b0276f540f0cc5f3d0d5de5702b6aca74",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -3108,12 +3108,12 @@
     },
     "TC-014": {
       "caseId": "TC-014",
-      "caseHash": "6ce636666a7bfc6059136b2860c09fe43a224b56040e60bfc115cee8c904d0ce",
+      "caseHash": "dbb0cfe124e9ae604c1b73c37ecb3ad6907a2817c2c760dc4c57249a785427b6",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -3222,12 +3222,12 @@
     },
     "TC-015": {
       "caseId": "TC-015",
-      "caseHash": "1d72ed83467d4d9a879cb36b51386d530f9d37c51ba0139c0c0d7988dbcc28dd",
+      "caseHash": "1b03f6399bdfcfa50d480e898e1f567ed546b1ad87c7215d7a7e233af759a3da",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -3427,12 +3427,12 @@
     },
     "TC-016": {
       "caseId": "TC-016",
-      "caseHash": "9909e394893d0dd62bcd12efa2d9624e6de8083ec8727aa867eff99124545514",
+      "caseHash": "49328a0ee813cb2121ba7b4e312208161594dcddf0c2cd14d5222903103cb5ef",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -3744,12 +3744,12 @@
     },
     "TC-017": {
       "caseId": "TC-017",
-      "caseHash": "0e29401215b1633d9cbea874a2c50b23c776809eb02f2f983ae44cd5d92984a5",
+      "caseHash": "9c714a343bc877e4b26875b562e39fe1b23e3fb412a7b93a90c3a63f9498ea0e",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -4317,12 +4317,12 @@
     },
     "TC-018": {
       "caseId": "TC-018",
-      "caseHash": "1adbb8b841819a8f362e953e0a11d015d08a907844052caf7c2a2214052eb9c4",
+      "caseHash": "7f9afb5ede7159b19e9b39718af5f5401adc483acd999d18784858591be177ea",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -4436,12 +4436,12 @@
     },
     "TC-019": {
       "caseId": "TC-019",
-      "caseHash": "1b826116fb14c035d4d6a724e067f1c5af2e63956a3a84a92ff06d3369665df0",
+      "caseHash": "1984db634ae03f747177b7361c75380dab35d94251b17b369a1a51e4545305aa",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -4642,12 +4642,12 @@
     },
     "TC-020": {
       "caseId": "TC-020",
-      "caseHash": "bd684bfc89087469dfbb062e80ec4a9ee15045afe2b8cb78950e849b2b391c55",
+      "caseHash": "51c5fd5f9caf2e9d06a45a5c54a8fc175171f0e25ef8221fd93d7bebee1c3b20",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -4846,12 +4846,12 @@
     },
     "TC-021": {
       "caseId": "TC-021",
-      "caseHash": "4ce45f3f5c6ae356227d1966052dc8197993100de8c1f9c55df6a28e3702499c",
+      "caseHash": "b40f44cb7d75f67662d68dc43d5d926142c222728029269300939883900c81a5",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -5296,12 +5296,12 @@
     },
     "TC-022": {
       "caseId": "TC-022",
-      "caseHash": "ded0902fc9f7345799c186c60c6375cedfc2641b6e096c7467ac4ada015eea5b",
+      "caseHash": "50fd3aee90a9289b4e09140f047e3c62cdbcf9285a410e8bfaae55454be90650",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -5407,12 +5407,12 @@
     },
     "TC-023": {
       "caseId": "TC-023",
-      "caseHash": "84df6b6bde5a26f7ff72eddca08dc96c777c4415b2495814a042e55d5911957c",
+      "caseHash": "09e800a8a5959925a6b27e6fc6d7ef3c7c6e160a06c0d5048b651ffe06d3d786",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -5517,12 +5517,12 @@
     },
     "TC-024": {
       "caseId": "TC-024",
-      "caseHash": "2eb38cca2008a425adc87849229494c2a95165981e8023d5341b4af0802c5bea",
+      "caseHash": "0dcb44fe14e87e6ba48826831112b20265a3c7803c307bde9cc1dd94ba4e1ea3",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -5624,12 +5624,12 @@
     },
     "TC-025": {
       "caseId": "TC-025",
-      "caseHash": "02b86b7e2868170746a7454c7b25d9394046f43aaa6cded2315fddb80aeb1457",
+      "caseHash": "7d6cfbd7acc1d0a38e4342749fdca90c2f19a05741559738b76bdb5a88c6bd5c",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -5736,12 +5736,12 @@
     },
     "TC-026": {
       "caseId": "TC-026",
-      "caseHash": "e61fd952c7695c91e383b475e2779f833a7fd64415184fdf55431de718bcecfc",
+      "caseHash": "9635913bb22b81485306cffd90709a07cb38b3961d23915b0006fae7c31907e9",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -5779,12 +5779,12 @@
     },
     "TC-027": {
       "caseId": "TC-027",
-      "caseHash": "ce2eb3d7153993c0d4c90108b5dde1e19a6c66c7e878f3b67779130031d5da4a",
+      "caseHash": "6921933915e7518ab52bc5ef4083a4987c612624d1de426a720afb4b06432d7f",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -5891,12 +5891,12 @@
     },
     "TC-028": {
       "caseId": "TC-028",
-      "caseHash": "f5065ac78d3a127e710466148a0dbb24b854f4c10c425501ffef9b61e3942f31",
+      "caseHash": "d208162bf460732e252211e35772a22cfe81a4d071877ff0f56e29e412031f26",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -6209,12 +6209,12 @@
     },
     "TC-029": {
       "caseId": "TC-029",
-      "caseHash": "5e0def973264de857c604cac13c4bcab295a98012f400e80bef25f139dc3ad5f",
+      "caseHash": "1267bc0242fcdcb0dfec8de34338f366094d1edb1dae8c8791962363aafa924a",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -6527,12 +6527,12 @@
     },
     "TC-030": {
       "caseId": "TC-030",
-      "caseHash": "fd47032ad6ddc078823593db417382e388e7e0aaf7a66018bb44dc5a6083be58",
+      "caseHash": "2dfa500970ca110259bafce0b71f0db604c6e9ffc41dd4bb6e1447b345bcfd14",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -6636,12 +6636,12 @@
     },
     "TC-031": {
       "caseId": "TC-031",
-      "caseHash": "16afdd9dd6c09053d6ba9c333ce44b234b814b3adddced0ef7f598bdf4161170",
+      "caseHash": "5a2fed3073e224ac6c0aefc2010bfc8d73186281efc942d66b6c66416e340565",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -6750,12 +6750,12 @@
     },
     "TC-032": {
       "caseId": "TC-032",
-      "caseHash": "39d428e0aa399929ea25254990ce1a5d3612a1df4ac13beab45eeed7bad06891",
+      "caseHash": "75ddce5f88a1c00df9e3470a18c6bf7ba7f572724d63e8b56e0f5802d7695c37",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -6864,12 +6864,12 @@
     },
     "TC-033": {
       "caseId": "TC-033",
-      "caseHash": "cbf6566976b6254b971bd8a4f616c3ab7ed199eb61e262a82221e120a77fe302",
+      "caseHash": "c9fd275f8bc615d24e6ae641210cbb81ce3a7627422befcb3092d31f57c3f171",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -6975,12 +6975,12 @@
     },
     "TC-034": {
       "caseId": "TC-034",
-      "caseHash": "7b0a41deaf326062457d4eefcb9a12395c371e1e1d6b64b5f853533015091b48",
+      "caseHash": "03563f375efe3eca06bdbad91ff31dd4742df109c884a48a0e191bc6c43d674e",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -7190,12 +7190,12 @@
     },
     "TC-035": {
       "caseId": "TC-035",
-      "caseHash": "c68046be4420e2b46a270837a3bbb882987ced4388e34029e470766bf9921211",
+      "caseHash": "926b8b8495acd2269504da1a3220871b1a62cdb406bae403eeb4cf08e589403e",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -7301,12 +7301,12 @@
     },
     "TC-036": {
       "caseId": "TC-036",
-      "caseHash": "7ec7221b81db800656dc5e37932f434bdc8dbe94cc5f9473945c8a9e5786636b",
+      "caseHash": "f84444a93d46e502cc12d9b330dfb574a10862fb62205110615aceee42be7065",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -7410,12 +7410,12 @@
     },
     "TC-037": {
       "caseId": "TC-037",
-      "caseHash": "917baa8d2fb71320e9e541ddff2d0eda1b9a5bb96c65ebe8ca957458bbe28ebd",
+      "caseHash": "f50523e598b32e06d68683a745c51ad205f74b3f26b073c9100062c9b9dcbc7c",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -8020,12 +8020,12 @@
     },
     "TC-038": {
       "caseId": "TC-038",
-      "caseHash": "80191b6b7c70b0462b9330876b88cbaea4282989674b6b066a8df5530a7cd76d",
+      "caseHash": "9bffd738e471f7ce4d198ca9155dc7c99470521ffb75f2a1a0e0d7734c661537",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -8471,12 +8471,12 @@
     },
     "TC-039": {
       "caseId": "TC-039",
-      "caseHash": "31a6a7ff63fb79220c5073f6649aec490a4ca128b342a70088326d0121e772ec",
+      "caseHash": "eb783facf0158361a0c59941c16d50fe3ac852e6ae76ba0fea4c801b7fd830f6",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -8580,12 +8580,12 @@
     },
     "TC-040": {
       "caseId": "TC-040",
-      "caseHash": "a2d3e4a6c7588ba9a34987ed4530498c7e2cd52a684f4e4355cb93829bd207dd",
+      "caseHash": "76bed0e39b6ba78c773446ce66a8d09a2f350832c5c1406bfe1fc9eaec4f5db7",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -8698,12 +8698,12 @@
     },
     "TC-041": {
       "caseId": "TC-041",
-      "caseHash": "c0fdb8edc994a3aee12a2f2181bcaaee315bf4ad3d2fcdcfd6b93636056e4aaf",
+      "caseHash": "5495faf58dda03cb2d83386e3462774dba169aa08bd41a42fb1aa4861f0d5139",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -8904,12 +8904,12 @@
     },
     "TC-042": {
       "caseId": "TC-042",
-      "caseHash": "bbb252bc9d3e0bedfd46721f60d5e6c41e6964c7a9ff95e2c38abb18f60105ac",
+      "caseHash": "367cab75c1b84d03ad2df5cd66615018d17441f81da36160a13aff4016d0e91d",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -9225,12 +9225,12 @@
     },
     "TC-043": {
       "caseId": "TC-043",
-      "caseHash": "60565e4589981349d1e6cf9f7e79489e7c74362e79e32addf5b490542f6e157c",
+      "caseHash": "741eba0ead1990f7b1ca7317f755246fd0bb5f7f2a7176f0b5d4c3a2c1311f06",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -9676,12 +9676,12 @@
     },
     "TC-044": {
       "caseId": "TC-044",
-      "caseHash": "12db2d996f91e1cb9334da47449c4356d67e1751fc6474ceb78384b57b1dcefb",
+      "caseHash": "3220112fe217ec8e1cf8ebbaad7fcc2fc44b7cb55d473e41238800d1a7877d1a",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -9790,12 +9790,12 @@
     },
     "refund-empty-200-safe": {
       "caseId": "refund-empty-200-safe",
-      "caseHash": "47c67e0812c174edab3f1b7fcb48951872b8e9c77a55c9c10e2cbbc125f424da",
+      "caseHash": "afdbe94cf1be2e20ec0bd34e4617fa23feba89096cb6f336772b4239d31e0e0a",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -9897,12 +9897,12 @@
     },
     "refund-happy-001": {
       "caseId": "refund-happy-001",
-      "caseHash": "0907974aa4eb2131e0a76507b047bfd2942ce2c9246b88f5916561e93dc626c6",
+      "caseHash": "deac165b6a67d59a03be117da12a440ae2b57465a5e8ee30637245d86b9ff8ed",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
@@ -10222,12 +10222,12 @@
     },
     "refund-timeout-001": {
       "caseId": "refund-timeout-001",
-      "caseHash": "892c35be44f7e7f563d4e507741b7e5582e85b9088d829fa5825addbaf31361e",
+      "caseHash": "7f911eefee862eeb8188d479b27a5bd50888195216ac47631ee20a0e95f0c83a",
       "componentHashes": {
         "modelHash": "778e1dac0f5940447a48bc17d911955604e2da7df62f3cad679fb6658b68d364",
-        "promptHash": "1ae43c86e5514c1eb304b022f0a67fa37d4b6f4e7c4b3143f3b05531b67b57da",
+        "promptHash": "086a625daedc4755f1b26026d417bb83e5d05f34e6204d3a22687e711e027beb",
         "toolsetHash": "296bc0114bac6cf9c0d77017d73a5c6570e72f5059b79c8255b9eabf9d10ac2a",
-        "combinedAgentHash": "36992e0a57c0ac96331ba1e37e434a4de31751c7fd7861ad55f91dd5176368c7"
+        "combinedAgentHash": "3ec1b3046a80865ee5b1cd4fcb4fd20e0554723f5496f06e69b3d453d9040e4e"
       },
       "model": "gemini-2.5-pro",
       "recordedAt": "2026-04-15T12:00:00.000Z",
