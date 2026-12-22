@@ -41,7 +41,7 @@ function toolCall(
     at: "2026-01-01T00:00:01.000Z",
     callId: `call_${seq}`,
     tool,
-    sideEffect: "none",
+    sideEffect: "read",
     args: {},
     attempt: 1,
     status,

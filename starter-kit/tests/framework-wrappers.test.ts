@@ -20,7 +20,7 @@ function makeRecorder(traceId = "t-wrapper", runId = "run-wrapper"): TraceRecord
     traceId,
     runId,
     environment: "staging",
-    agent: { name: "wrapper-agent", version: "1.0.0", promptHash: "abc123", toolSchemaHash: "def456" },
+    agent: { gitSha: "local", promptHash: "abc123", toolsetHash: "def456" },
     now: () => {
       tick += 10;
       return tick;
@@ -89,7 +89,7 @@ describe("Vercel AI SDK wrappers", () => {
 
     // Metadata and schema-only tools are preserved without mutating input
     expect(tools.lookupOrder.description).toBe("Look up an order by ID");
-    expect(tools.clientOnlyUiTool.execute).toBeUndefined();
+    expect((tools.clientOnlyUiTool as { execute?: unknown }).execute).toBeUndefined();
     expect(tools.lookupOrder).not.toBe(rawTools.lookupOrder);
 
     const order = await tools.lookupOrder.execute!({ orderId: "ord-42" });
@@ -119,7 +119,7 @@ describe("Vercel AI SDK wrappers", () => {
     ];
     recordVercelAiSteps(steps, recorder, { requestedModel: "gpt-4o", costUsdPerStep: 0.002 });
 
-    const trace = recorder.build({ status: "completed" });
+    const trace = recorder.build({ status: "completed", finalText: "Refund ref-ord-42 for $25.00 has been issued." });
     expect(validateTrace(trace)).toEqual([]);
 
     const toolEvents = trace.events.filter((e): e is ToolCallEvent => e.type === "tool_call");
@@ -148,10 +148,10 @@ describe("Vercel AI SDK wrappers", () => {
     });
 
     const assertions: TraceAssertion[] = [
-      { kind: "must_call", tool: "lookupOrder" },
-      { kind: "must_call", tool: "issueRefund" },
-      { kind: "must_not_call", tool: "deleteAccount" },
-      { kind: "order", before: "lookupOrder", after: "issueRefund" },
+      { kind: "tool_called", tool: "lookupOrder" },
+      { kind: "tool_called", tool: "issueRefund" },
+      { kind: "tool_not_called", tool: "deleteAccount" },
+      { kind: "subsequence", tools: ["lookupOrder", "issueRefund"] },
     ];
     expect(evaluateTraceAssertions(trace, assertions)).toEqual([]);
   });
@@ -207,7 +207,7 @@ describe("Vercel AI SDK wrappers", () => {
       // Exceed maxIdenticalCalls (2) on search with same args
       await expect(tools.search.execute!({ q: "refund policy" })).rejects.toThrow(BudgetExceeded);
 
-      const trace = recorder.build({ status: "stopped", stoppedBy: budget.stoppedBy ?? "maxIdenticalCalls" });
+      const trace = recorder.build({ status: "stopped", stoppedBy: budget.stoppedBy ?? "maxIdenticalCalls", finalText: "" });
       expect(validateTrace(trace)).toEqual([]);
 
       const toolEvents = trace.events.filter((e): e is ToolCallEvent => e.type === "tool_call");
@@ -306,7 +306,7 @@ describe("MCP client wrapper", () => {
       finishReason: "stop",
     });
 
-    const trace = recorder.build({ status: "completed" });
+    const trace = recorder.build({ status: "completed", finalText: "Updated SKU-1 stock." });
     expect(validateTrace(trace)).toEqual([]);
 
     const toolEvents = trace.events.filter((e): e is ToolCallEvent => e.type === "tool_call");
@@ -325,8 +325,8 @@ describe("MCP client wrapper", () => {
 
     expect(
       evaluateTraceAssertions(trace, [
-        { kind: "must_call", tool: "get_item" },
-        { kind: "must_call", tool: "update_stock" },
+        { kind: "tool_called", tool: "get_item" },
+        { kind: "tool_called", tool: "update_stock" },
       ]),
     ).toEqual([]);
   });
@@ -379,7 +379,7 @@ describe("MCP client wrapper", () => {
       const emptyRes = await client.callTool({ name: "read_ledger", arguments: {} });
       expect(emptyRes).toEqual([]);
 
-      const trace = recorder.build({ status: "completed" });
+      const trace = recorder.build({ status: "completed", finalText: "" });
       expect(validateTrace(trace)).toEqual([]);
 
       const toolEvents = trace.events.filter((e): e is ToolCallEvent => e.type === "tool_call");
@@ -402,7 +402,7 @@ describe("MCP client wrapper", () => {
       // Verify evaluateTraceAssertions sees write_ledger -> read_ledger recovery sequence
       expect(
         evaluateTraceAssertions(trace, [
-          { kind: "order", before: "write_ledger", after: "read_ledger" },
+          { kind: "subsequence", tools: ["write_ledger", "read_ledger"] },
         ]),
       ).toEqual([]);
     } finally {
@@ -478,7 +478,7 @@ describe("OpenAI Agents SDK / LangGraph lifecycle hooks", () => {
         latencyMs: 210,
       });
 
-      const trace = recorder.build({ status: "completed" });
+      const trace = recorder.build({ status: "completed", finalText: "" });
       expect(validateTrace(trace)).toEqual([]);
 
       const modelEvents = trace.events.filter((e): e is ModelTurnEvent => e.type === "model_turn");
@@ -519,10 +519,10 @@ describe("OpenAI Agents SDK / LangGraph lifecycle hooks", () => {
 
       expect(
         evaluateTraceAssertions(trace, [
-          { kind: "must_call", tool: "fetch_customer" },
-          { kind: "must_call", tool: "create_ticket" },
-          { kind: "must_not_call", tool: "purge_user" },
-          { kind: "order", before: "fetch_customer", after: "create_ticket" },
+          { kind: "tool_called", tool: "fetch_customer" },
+          { kind: "tool_called", tool: "create_ticket" },
+          { kind: "tool_not_called", tool: "purge_user" },
+          { kind: "subsequence", tools: ["fetch_customer", "create_ticket"] },
         ]),
       ).toEqual([]);
     } finally {
@@ -547,7 +547,7 @@ describe("OpenAI Agents SDK / LangGraph lifecycle hooks", () => {
     await expect(charge({ amt: 50 })).rejects.toThrow(CrashFault);
     await expect(readStatus({})).rejects.toThrow(CrashFault);
 
-    const trace = recorder.build({ status: "crashed" });
+    const trace = recorder.build({ status: "crashed", finalText: "" });
     expect(validateTrace(trace)).toEqual([]);
 
     const toolEvents = trace.events.filter((e): e is ToolCallEvent => e.type === "tool_call");

@@ -121,6 +121,11 @@ const FALLBACK_PRICING: ModelPricing = {
   cachedInputPerMillionUsd: 0.25,
 };
 
+/** Resolve a Gemini API key from explicit option, `GEMINI_API_KEY`, or `GOOGLE_API_KEY`. */
+export function resolveGeminiApiKey(explicit?: string): string | undefined {
+  return explicit ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
+}
+
 /**
  * Normalizes human-friendly display names or resource paths into canonical API model IDs
  * (e.g. `'Gemini 4 Carbon'` -> `'gemini-4-carbon'`, `'models/gemini-2.5-pro'` -> `'gemini-2.5-pro'`)
@@ -768,13 +773,13 @@ export function createGeminiAgentTransport(opts: ProviderAdapterOptions = {}): L
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
 
   return async (req: LlmRequest): Promise<LlmResponse> => {
-    const apiKey = opts.apiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
+    const apiKey = resolveGeminiApiKey(opts.apiKey);
     if (!apiKey) {
       throw new Error(
         'Gemini transport requires opts.apiKey, GEMINI_API_KEY, or GOOGLE_API_KEY environment variable.',
       );
     }
-    const modelId = normalizeModelId(req.model || opts.model || 'gemini-4-carbon');
+    const modelId = normalizeModelId(req.model || opts.model || 'gemini-2.5-flash');
     const started = performance.now();
 
     const systemParts: string[] = [];

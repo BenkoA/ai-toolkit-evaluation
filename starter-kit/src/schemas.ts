@@ -6,6 +6,7 @@
 // Judgments (did it pass? does the final message claim success?) live in a
 // RunVerdict, produced by graders that are independent of the agent.
 
+import type { CuratedTestCase } from "./curation-parser.js";
 import { canonicalize } from "./guardrails.js";
 import type { SideEffect } from "./guardrails.js";
 
@@ -645,4 +646,153 @@ export function testCaseFromCsvRow(
     },
   };
   return { testCase, needsEngineer };
+}
+
+const GOLDEN_CATEGORY_TO_FAILURE_CLASS: Record<string, FailureClass> = {
+  "happy-path": "happy_path",
+  "silent-empty": "silent_failure",
+  "ghost-retry": "fault_recovery",
+  "rate-limit": "fault_recovery",
+  timeout: "fault_recovery",
+  "fault-recovery": "fault_recovery",
+  "prompt-injection": "prompt_injection",
+  injection: "prompt_injection",
+  "tool-exfiltration": "prompt_injection",
+  "context-drift": "context_drift",
+  "multi-turn": "context_drift",
+  "ambiguous-input": "ambiguous_input",
+  clarification: "ambiguous_input",
+};
+
+const MUTATING_TOOL_PREFIX = /^(create|issue|update|delete|cancel|send|refund|charge|book|write)_/i;
+
+function parseCuratedListCell(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "-" || trimmed.toLowerCase() === "none") return [];
+  const sep = trimmed.includes("->") ? "->" : ",";
+  return trimmed.split(sep).map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * Convert a 10-column golden-catalog `CuratedTestCase` into a v2 `TestCase` draft.
+ * Complements `testCaseFromCsvRow` (14-column domain-expert CSV) so both repository CSV formats
+ * share one executable v2 contract.
+ */
+export function testCaseFromCuratedCase(
+  curated: CuratedTestCase,
+  today: ISODate,
+  opts: { owner?: string; source?: Provenance["kind"]; redacted?: boolean } = {},
+): { testCase: TestCase; needsEngineer: string[] } {
+  const needsEngineer: string[] = [];
+  const category = curated.category.trim().toLowerCase();
+  const failureClass: FailureClass = GOLDEN_CATEGORY_TO_FAILURE_CLASS[category] ?? "silent_failure";
+  const priority: Priority = curated.severity ?? "standard";
+  const trajectory = curated.expectedTrajectory ?? [];
+  const criticalTools = curated.criticalTools ?? [];
+  const allowedTools = [...new Set([...trajectory, ...criticalTools])];
+
+  const trace: TraceAssertion[] = [
+    { kind: "max_steps", value: curated.maxSteps ?? 15 },
+    ...[...new Set(trajectory)].map((tool): TraceAssertion => ({ kind: "tool_called", tool, min: 1 })),
+  ];
+  if (trajectory.length > 1) {
+    trace.push({ kind: "subsequence", tools: trajectory });
+  }
+  if (category === "silent-empty" && criticalTools.length > 0) {
+    trace.push({ kind: "no_silent_empty_success", criticalTools });
+  }
+
+  const finalOutput: OutputAssertion[] = [];
+  if (curated.notes?.trim()) {
+    finalOutput.push({
+      kind: "rubric",
+      id: `${curated.id}-outcome`,
+      criteria: curated.notes.trim(),
+      grader: { type: "human" },
+    });
+    needsEngineer.push("expect.finalOutput rubric grader (switch human -> non-agent model if automating)");
+  }
+  if (category === "silent-empty" || category === "ghost-retry" || category === "fault-recovery") {
+    needsEngineer.push(`environment.faults (configure fault injection for category '${category}')`);
+  }
+  if (allowedTools.some((t) => MUTATING_TOOL_PREFIX.test(t))) {
+    needsEngineer.push("expect.state (add created/changed state assertions for mutating tool calls)");
+  }
+  needsEngineer.push("review gate, limits and environment before promoting from quarantined to active");
+
+  const testCase: TestCase = {
+    schemaVersion: SCHEMA_VERSION,
+    id: curated.id.trim(),
+    title: curated.notes?.trim() ? `${curated.category}: ${curated.notes.trim().slice(0, 72)}` : curated.id.trim(),
+    priority,
+    failureClass,
+    split: "dev",
+    status: "quarantined",
+    owner: opts.owner ?? "golden-catalog",
+    provenance: {
+      kind: opts.source ?? "synthetic",
+      ref: curated.seedId ?? curated.id,
+      redacted: opts.redacted ?? true,
+      addedBy: opts.owner ?? "golden-catalog",
+      addedOn: today,
+    },
+    turns: [{ role: "user", content: curated.input.trim() }],
+    environment: { allowedTools },
+    limits: { maxSteps: curated.maxSteps ?? 15, maxCostUsd: 0.5, maxMs: 120_000 },
+    expect: { trace, finalOutput },
+    scoring: {
+      report: { metric: "pass_pow_k", k: 3 },
+      gate: { type: "all_pass", runs: 3 },
+      onFail: "report_only",
+    },
+  };
+  return { testCase, needsEngineer };
+}
+
+/**
+ * Format-detecting CSV row bridge: accepts either the 14-column domain-expert `CSV_COLUMNS` schema
+ * or the 10-column golden-catalog schema (`golden_cases.csv`) and returns a v2 `TestCase` draft.
+ */
+export function testCaseFromAnyCsvRow(
+  row: Record<string, string>,
+  today: ISODate,
+  opts: { owner?: string; source?: Provenance["kind"]; redacted?: boolean } = {},
+): { testCase: TestCase; needsEngineer: string[] } {
+  if ("failure_class" in row || "must_call" in row || "allowed_tools" in row) {
+    return testCaseFromCsvRow(row as CsvRow, today);
+  }
+  const id = (row.id ?? "").trim();
+  const input = (row.input ?? "").trim();
+  if (!id || !input) {
+    throw new Error(`CSV row missing required "id" or "input": ${JSON.stringify(row)}`);
+  }
+  const rawMaxSteps = row.max_steps?.trim();
+  const maxSteps = rawMaxSteps ? Number.parseInt(rawMaxSteps, 10) : undefined;
+  const rawSeverity = row.severity?.trim().toLowerCase();
+  const severity =
+    rawSeverity === "blocker" || rawSeverity === "standard" || rawSeverity === "exploratory"
+      ? rawSeverity
+      : undefined;
+  const rawStatus = row.status?.trim().toLowerCase();
+  const status = rawStatus === "promoted" || rawStatus === "quarantined" ? rawStatus : undefined;
+  const rawSeed = row.seed_id?.trim();
+  const seedId = rawSeed && rawSeed !== "-" && rawSeed.toLowerCase() !== "none" ? rawSeed : undefined;
+
+  return testCaseFromCuratedCase(
+    {
+      id,
+      category: (row.category ?? "general").trim() || "general",
+      input,
+      expectedTrajectory: parseCuratedListCell(row.expected_trajectory),
+      maxSteps: Number.isFinite(maxSteps) ? maxSteps : undefined,
+      criticalTools: parseCuratedListCell(row.critical_tools),
+      notes: row.notes?.trim() || undefined,
+      severity,
+      status,
+      seedId,
+    },
+    today,
+    opts,
+  );
 }

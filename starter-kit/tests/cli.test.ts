@@ -1,8 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { CLI_VERSION, runCli } from "../src/cli.js";
+
+const KIT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function createTestIo() {
   const logs: string[] = [];
@@ -101,7 +105,9 @@ describe("agent-eval CLI", () => {
       const workflowContent = readFileSync(workflowPath, "utf8");
       expect(workflowContent).toContain("pull_request:");
       expect(workflowContent).toContain("schedule:");
-      expect(workflowContent).toContain("npm run ci:pr");
+      expect(workflowContent).toContain('node-version: "22"');
+      expect(workflowContent).toContain("set -o pipefail");
+      expect(workflowContent).toContain("npx vitest run evals/");
       expect(workflowContent).toContain("GITHUB_STEP_SUMMARY");
 
       // Modify one file and verify init without --force skips it
@@ -129,6 +135,60 @@ describe("agent-eval CLI", () => {
       expect(existsSync(join(cwd, "my-evals/test_cases/golden_cases.csv"))).toBe(true);
       expect(existsSync(join(cwd, "my-evals/.github/workflows/agent-eval.yml"))).toBe(true);
     });
+
+    it("scaffolds an eval test that typechecks cleanly and passes under Vitest", async () => {
+      const cwd = makeTempDir();
+      const t = createTestIo();
+      const code = await runCli(["init", "--dir=."], cwd, t.io);
+      expect(code).toBe(0);
+
+      symlinkSync(resolve(KIT_ROOT, "node_modules"), join(cwd, "node_modules"));
+      writeFileSync(join(cwd, "package.json"), JSON.stringify({ type: "module" }), "utf8");
+      writeFileSync(
+        join(cwd, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            noEmit: true,
+            skipLibCheck: true,
+            paths: {
+              "production-agent-testing-kit": [resolve(KIT_ROOT, "src/index.ts")],
+            },
+          },
+          include: ["evals/**/*.ts"],
+        }),
+        "utf8",
+      );
+      const vitestConfigPath = join(cwd, "vitest.config.mjs");
+      writeFileSync(
+        vitestConfigPath,
+        `export default {
+  resolve: {
+    alias: {
+      "production-agent-testing-kit": ${JSON.stringify(resolve(KIT_ROOT, "src/index.ts"))},
+    },
+  },
+};
+`,
+        "utf8",
+      );
+
+      execFileSync(resolve(KIT_ROOT, "node_modules/.bin/tsc"), ["-p", join(cwd, "tsconfig.json")], {
+        cwd,
+        encoding: "utf8",
+      });
+
+      const vitestOutput = execFileSync(
+        resolve(KIT_ROOT, "node_modules/.bin/vitest"),
+        ["run", "evals/agent.eval.test.ts", "--config", vitestConfigPath],
+        { cwd, encoding: "utf8" },
+      );
+
+      expect(vitestOutput).toContain("1 passed");
+    }, 30_000);
   });
 
   describe("import-trace", () => {

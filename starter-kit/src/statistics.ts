@@ -19,6 +19,7 @@ const Z_SCORES: Record<number, number> = {
  * Computes the Wilson score confidence interval for a binomial pass rate.
  * Recommended over naive normal approximation for small sample sizes (N = 3..30).
  *
+ * @deprecated Use v2 `wilson(passes, runs)` from `production-agent-testing-kit/stats`.
  * @see wilson — Recommended v2 core helper in `production-agent-testing-kit/stats`.
  * @see releaseGate — Recommended v2 multi-task release gate in `production-agent-testing-kit/compare`.
  */
@@ -169,6 +170,7 @@ export interface CaseVerdict {
  * Per-case non-regression prohibition ("no previously passing case may fail").
  * Prevents suite-level averages from hiding individual anchor regressions.
  *
+ * @deprecated Use v2 `comparePaired` from `production-agent-testing-kit/compare`.
  * @see comparePaired — Recommended v2 paired A/B evaluation (`production-agent-testing-kit/compare`).
  */
 export function assertNoRegression(

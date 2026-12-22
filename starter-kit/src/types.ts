@@ -7,6 +7,9 @@ export type ToolCallStatus = 'ok' | 'empty' | 'error' | 'unknown';
 
 export type FinishReason = 'stop' | 'length' | 'tool_calls' | 'content_filter' | 'error' | string;
 
+/**
+ * @deprecated Use v2 `ToolCallEvent` from `production-agent-testing-kit/schemas` instead.
+ */
 export interface ToolCallEvent {
   /** Tool identifier (e.g., "search_orders", "create_order"). */
   name: string;
@@ -26,6 +29,9 @@ export interface ToolCallEvent {
   durationMs?: number;
 }
 
+/**
+ * @deprecated Use v2 `ModelTurnEvent` from `production-agent-testing-kit/schemas` instead.
+ */
 export interface ModelTurnEvent {
   step: number;
   finishReason: FinishReason;
@@ -35,6 +41,9 @@ export interface ModelTurnEvent {
   reasoningTokens?: number;
 }
 
+/**
+ * @deprecated Use v2 `Trace` from `production-agent-testing-kit/schemas` instead.
+ */
 export interface AgentTrace {
   traceId: string;
   input: string;
@@ -47,6 +56,9 @@ export interface AgentTrace {
   metadata?: Record<string, unknown>;
 }
 
+/**
+ * @deprecated Use v2 `TestCase` from `production-agent-testing-kit/schemas` instead.
+ */
 export interface RegressionTestCase {
   id: string;
   capturedAt: string;

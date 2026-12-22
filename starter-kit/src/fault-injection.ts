@@ -17,6 +17,7 @@ export interface TimeoutAfterWriteOptions {
  * Simulates a write tool that commits on the server side but times out on the client,
  * returning status 'unknown' on the first call.
  *
+ * @deprecated Use v2 `FaultInjector` or `withFaults` with `{ kind: "timeout_after_commit" }` from `production-agent-testing-kit/faults`.
  * @see withFaults — Recommended v2 fault wrapper (`{ kind: "timeout_after_commit" }`) in `production-agent-testing-kit/faults`.
  * @see FaultInjector — Recommended v2 reusable fault injector class.
  */
@@ -71,6 +72,7 @@ export function createTimeoutAfterWriteStub(
 /**
  * Simulates an upstream API returning HTTP 200 OK with an empty [] or {} payload.
  *
+ * @deprecated Use v2 `FaultInjector` or `withFaults` with `{ kind: "empty_result" }` from `production-agent-testing-kit/faults`.
  * @see withFaults — Recommended v2 fault wrapper (`{ kind: "empty_result" }`) in `production-agent-testing-kit/faults`.
  */
 export function createEmpty200Stub(
@@ -88,6 +90,8 @@ export function createEmpty200Stub(
 /**
  * Simulates a polling/progress tool stuck returning "in_progress" forever
  * to verify maxSteps / progress-delta ceilings.
+ *
+ * @deprecated Use v2 `FaultInjector` with `RunBudget` (`maxSteps` / `maxIdenticalCalls`).
  */
 export function createStuckInProgressStub(
   toolName: string
@@ -103,6 +107,8 @@ export function createStuckInProgressStub(
 /**
  * Simulates a reasoning model exhausting its entire token budget on thinking tokens
  * and returning empty text with finishReason: 'length'.
+ *
+ * @deprecated Use v2 `TraceRecorder.modelTurn({ finishReason: 'length', outputText: '' })`.
  */
 export function createTokenExhaustionTurn(
   step = 1,

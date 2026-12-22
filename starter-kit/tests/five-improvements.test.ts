@@ -192,7 +192,8 @@ describe('Five High-Leverage Evaluation Improvements & Honesty Invariants', () =
       expect(gemRes.finishReason).toBe('tool_use');
       expect(gemRes.toolCalls?.[0]?.name).toBe('lookup_order');
       expect(gemRes.toolCalls?.[0]?.arguments).toEqual({ orderId: 'ORD-77' });
-      expect(isPlaceholderPricingModel(REFERENCE_AGENT_MODEL)).toBe(true);
+      expect(isPlaceholderPricingModel('gemini-4-carbon')).toBe(true);
+      expect(isPlaceholderPricingModel(REFERENCE_AGENT_MODEL)).toBe(false);
     });
 
     it('replays Gemini 4 Carbon recordings at $0 and selectively re-records ONLY invalidated cases on prompt/tool hash change', async () => {
@@ -734,11 +735,12 @@ describe('Five High-Leverage Evaluation Improvements & Honesty Invariants', () =
       const tc: TestCase = {
         schemaVersion: SCHEMA_VERSION,
         id: 'tc-multiturn-de-drift',
-        description: 'Both turns must stay in German',
-        category: 'context_drift',
+        title: 'Both turns must stay in German',
+        failureClass: 'context_drift',
         priority: 'standard',
         split: 'dev',
         status: 'active',
+        owner: 'qa',
         provenance: {
           kind: 'synthetic',
           redacted: true,
@@ -851,7 +853,7 @@ describe('Five High-Leverage Evaluation Improvements & Honesty Invariants', () =
       expect(report.totals.judgeCalls).toBe(0);
       expect(report.totals.simulatedJudgeCalls).toBeGreaterThan(0);
       expect(report.totals.skippedJudgeCalls).toBeGreaterThanOrEqual(3);
-      expect(report.totals.placeholderPricingUsed).toBe(true);
+      expect(report.totals.placeholderPricingUsed).toBe(false);
       expect(report.calibrationSummary?.status).toBe('pending_human_labels');
       expect(report.calibrationSummary?.judgeConsensusKappa).toBeUndefined();
       expect(report.mutationSummary?.totalExternalMutants).toBe(0);
@@ -863,10 +865,19 @@ describe('Five High-Leverage Evaluation Improvements & Honesty Invariants', () =
       expect(html).toContain('[SIMULATED EVIDENCE]');
       expect(html).toContain('PENDING_HUMAN_LABELS');
       expect(html).toContain('0 real external mutants');
-      expect(html).toContain('[PLACEHOLDER PRICING]');
+      expect(html).not.toContain('[PLACEHOLDER PRICING]');
       expect(md).toContain('[SIMULATED EVIDENCE]');
       expect(md).toContain('PENDING_HUMAN_LABELS');
       expect(md).toContain('0 real external mutants');
+
+      // Explicit placeholder model still surfaces [PLACEHOLDER PRICING] warning
+      const placeholderReport = buildSuiteReport({
+        suiteName: 'Placeholder Pricing Check',
+        modelsUsed: ['gemini-4-carbon'],
+        cases: [{ id: 'ph-1', runs: [{ passed: true, simulated: true }] }],
+      });
+      expect(placeholderReport.totals.placeholderPricingUsed).toBe(true);
+      expect(renderReportHtml(placeholderReport)).toContain('[PLACEHOLDER PRICING]');
     });
   });
 });

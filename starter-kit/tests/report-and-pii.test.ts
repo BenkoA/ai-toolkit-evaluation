@@ -17,7 +17,7 @@ import {
 } from 'production-agent-testing-kit/report';
 import { wilson } from 'production-agent-testing-kit/stats';
 import { runPiiCli } from '../scripts/check-pii.ts';
-import { generateEvalSuiteReport, parseReportCliArgs } from '../scripts/run-report.ts';
+import { generateEvalSuiteReport, parseReportCliArgs, runReportCli } from '../scripts/run-report.ts';
 
 describe('Eval Report Generator (src/report.ts)', () => {
   const tempDirs: string[] = [];
@@ -304,6 +304,82 @@ describe('Eval Report Generator (src/report.ts)', () => {
         process.env.GITHUB_STEP_SUMMARY = prevSummary;
       }
     }
+  });
+
+  it('displays pass^3 as N/A on 1-run deterministic reports instead of Wilson-low^3 0.9%', () => {
+    const oneRunReport = buildSuiteReport({
+      suiteName: 'Deterministic 1-Run Check',
+      mode: 'pr',
+      cases: [
+        {
+          id: 'det-001',
+          priority: 'blocker',
+          runs: [{ passed: true, simulated: true }],
+        },
+      ],
+    });
+    const oneRunMd = renderMarkdownSummary(oneRunReport);
+    const oneRunHtml = renderReportHtml(oneRunReport);
+    expect(oneRunMd).toContain('- **pass^3 Reliability:** `N/A`');
+    expect(oneRunMd).not.toContain('Wilson-low^3');
+    expect(oneRunMd).not.toContain('0.9%');
+    expect(oneRunHtml).toContain('pass^3: N/A (1-run mode)');
+    expect(oneRunHtml).toContain('pass^3: N/A (n=1)');
+
+    const multiRunReport = buildSuiteReport({
+      suiteName: 'Stochastic 3-Run Check',
+      mode: 'nightly',
+      cases: [
+        {
+          id: 'stoch-001',
+          priority: 'blocker',
+          runs: [{ passed: true }, { passed: true }, { passed: true }],
+        },
+      ],
+    });
+    const multiRunMd = renderMarkdownSummary(multiRunReport);
+    expect(multiRunMd).toContain('unbiased across 1 task(s)');
+    expect(multiRunMd).toContain('conservative Wilson-low^3');
+  });
+
+  it('supports --config=<path> to run a custom user suite without built-in refund demo cases', async () => {
+    const tmp = makeTempDir();
+    const outDir = join(tmp, 'reports');
+    const configPath = join(tmp, 'custom.eval.config.mjs');
+    writeFileSync(
+      configPath,
+      `export default {
+  suiteName: 'Custom Team Eval Suite',
+  target: 0.75,
+  cases: [
+    {
+      id: 'team-case-001',
+      title: 'Custom lookup abstention',
+      priority: 'blocker',
+      category: 'silent-empty',
+      runs: [{ passed: true, simulated: true, costUsd: 0 }],
+    },
+  ],
+};
+`,
+      'utf-8',
+    );
+
+    const exitCode = await runReportCli(
+      [`--config=${configPath}`, `--out-dir=${outDir}`, '--no-history-write'],
+      tmp,
+    );
+    expect(exitCode).toBe(0);
+
+    const json = JSON.parse(readFileSync(join(outDir, 'eval-report.json'), 'utf-8')) as {
+      suiteName: string;
+      cases: Array<{ id: string }>;
+    };
+    const md = readFileSync(join(outDir, 'eval-summary.md'), 'utf-8');
+    expect(json.suiteName).toBe('Custom Team Eval Suite');
+    expect(json.cases.map((c) => c.id)).toEqual(['team-case-001']);
+    expect(md).toContain('Custom Team Eval Suite');
+    expect(md).not.toContain('refund-happy-001');
   });
 });
 

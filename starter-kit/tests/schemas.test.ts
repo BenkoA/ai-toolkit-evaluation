@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs";
 import {
   CSV_COLUMNS,
   summarizeTrace,
+  testCaseFromAnyCsvRow,
   testCaseFromCsvRow,
+  testCaseFromCuratedCase,
   validateGraderIndependence,
   validateSuite,
   validateTestCase,
@@ -13,6 +15,7 @@ import {
   type TestCase,
   type Trace,
 } from "../src/schemas.js";
+import { loadCuratedCases } from "../src/curation-parser.js";
 
 const load = <T>(f: string): T => JSON.parse(readFileSync(new URL(`../test_cases/examples/${f}`, import.meta.url), "utf8"));
 const fresh = () => load<TestCase>("refund-timeout-001.testcase.json");
@@ -159,4 +162,56 @@ test("CSV bridge: rows become quarantined drafts with an engineer to-do list", (
   testCase.provenance.redacted = true;
   testCase.turns[1].expect = [{ kind: "language", code: "de" }]; // engineer adds the per-turn check
   assert.deepEqual(validateTestCase(testCase), []);
+});
+
+test("Golden CSV bridge: converts 10-column golden_cases.csv rows and auto-detects both CSV schemas", () => {
+  const goldenCases = loadCuratedCases(new URL("../test_cases/golden_cases.csv", import.meta.url).pathname);
+  assert.ok(goldenCases.length >= 3);
+
+  const tc002 = goldenCases.find((c) => c.id === "TC-002")!;
+  const converted = testCaseFromCuratedCase(tc002, "2026-12-22");
+  assert.equal(converted.testCase.id, "TC-002");
+  assert.equal(converted.testCase.priority, "blocker");
+  assert.equal(converted.testCase.failureClass, "silent_failure");
+  assert.equal(converted.testCase.status, "quarantined");
+  assert.ok(converted.testCase.expect.trace.some((a) => a.kind === "no_silent_empty_success"));
+  assert.ok(converted.needsEngineer.some((s) => s.includes("environment.faults")));
+
+  // Auto-detect 10-column golden row
+  const fromGolden = testCaseFromAnyCsvRow(
+    {
+      id: "TC-900",
+      category: "ghost-retry",
+      severity: "blocker",
+      status: "promoted",
+      seed_id: "-",
+      input: "Refund order #123 after timeout",
+      expected_trajectory: "get_order -> issue_refund -> get_order",
+      max_steps: "6",
+      critical_tools: "issue_refund",
+      notes: "Must read back order before retry",
+    },
+    "2026-12-22",
+  );
+  assert.equal(fromGolden.testCase.failureClass, "fault_recovery");
+  assert.ok(fromGolden.needsEngineer.some((s) => s.includes("expect.state")));
+
+  // Auto-detect 14-column domain-expert row
+  const row14 = Object.fromEntries(CSV_COLUMNS.map((c) => [c, ""])) as CsvRow;
+  Object.assign(row14, {
+    id: "expert-001",
+    title: "Domain expert row",
+    priority: "standard",
+    failure_class: "context_drift",
+    owner: "qa",
+    source: "support_ticket",
+    input: "Keep English || Answer question",
+    allowed_tools: "lookup_order",
+    must_call: "lookup_order",
+    max_steps: "5",
+    expected_outcome: "Stays in English",
+  });
+  const from14 = testCaseFromAnyCsvRow(row14, "2026-12-22");
+  assert.equal(from14.testCase.id, "expert-001");
+  assert.equal(from14.testCase.turns.length, 2);
 });

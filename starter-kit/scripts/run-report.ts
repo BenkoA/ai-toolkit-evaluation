@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   AgentRecordingStore,
   CachedRubricJudge,
@@ -81,6 +81,49 @@ export interface ReportCliOptions {
   includeQuarantined: boolean;
   baselinePath?: string;
   prDiffOutPath?: string;
+  configPath?: string;
+}
+
+/**
+ * User-supplied evaluation config loaded via `--config=<path>` so teams can plug in
+ * their own agent and test suite without editing `scripts/run-report.ts`.
+ */
+export interface EvalReportConfig {
+  suiteName?: string;
+  mode?: 'pr' | 'nightly';
+  outDir?: string;
+  target?: number;
+  enforceGate?: boolean;
+  /** Custom cases to evaluate directly without wiring into the built-in refund demo. */
+  cases?: EvalCaseInput[];
+  /** Optional custom runner for `golden_cases.csv` rows. */
+  goldenCaseRunner?: GoldenCaseRunner;
+  /** Include the built-in refund demo cases (default: true when `cases` is omitted, false when provided). */
+  includeBuiltInCases?: boolean;
+  /** Skip the built-in refund mutation suite (default: true when `cases` or `goldenCaseRunner` is provided). */
+  skipBuiltInMutations?: boolean;
+}
+
+type EvalReportConfigModule = {
+  default?: EvalReportConfig | ((options: ReportCliOptions) => EvalReportConfig | Promise<EvalReportConfig>);
+  config?: EvalReportConfig | ((options: ReportCliOptions) => EvalReportConfig | Promise<EvalReportConfig>);
+};
+
+async function loadEvalReportConfig(
+  configPath: string,
+  cwd: string,
+  options: ReportCliOptions,
+): Promise<EvalReportConfig> {
+  const absPath = resolve(cwd, configPath);
+  if (!existsSync(absPath)) {
+    throw new Error(`Eval config file not found: ${absPath}`);
+  }
+  const mod = (await import(pathToFileURL(absPath).href)) as EvalReportConfigModule;
+  const exported = mod.default ?? mod.config;
+  if (!exported) {
+    throw new Error(`Eval config '${configPath}' must export default or named 'config'.`);
+  }
+  return typeof exported === 'function' ? await exported(options) : exported;
 }
 
 /**
@@ -111,6 +154,7 @@ export function parseReportCliArgs(argv: string[]): ReportCliOptions {
   let includeQuarantined = false;
   let baselinePath: string | undefined;
   let prDiffOutPath: string | undefined;
+  let configPath: string | undefined;
 
   for (const arg of argv) {
     if (arg === '--mode=nightly' || arg === 'nightly') {
@@ -147,6 +191,8 @@ export function parseReportCliArgs(argv: string[]): ReportCliOptions {
       baselinePath = arg.slice('--baseline='.length).trim() || undefined;
     } else if (arg.startsWith('--pr-diff-out=')) {
       prDiffOutPath = arg.slice('--pr-diff-out='.length).trim() || undefined;
+    } else if (arg.startsWith('--config=')) {
+      configPath = arg.slice('--config='.length).trim() || undefined;
     }
   }
 
@@ -162,6 +208,7 @@ export function parseReportCliArgs(argv: string[]): ReportCliOptions {
     includeQuarantined,
     baselinePath,
     prDiffOutPath,
+    configPath,
   };
 }
 
@@ -427,8 +474,93 @@ export async function generateEvalSuiteReport(
     prDiff?: string;
   };
 }> {
-  const absOutDir = resolve(cwd, options.outDir);
+  const userConfig = options.configPath
+    ? await loadEvalReportConfig(options.configPath, cwd, options)
+    : undefined;
+
+  const effectiveMode = userConfig?.mode ?? options.mode;
+  const effectiveOutDir = options.outDir !== 'reports' ? options.outDir : (userConfig?.outDir ?? options.outDir);
+  const effectiveTarget = userConfig?.target ?? options.target;
+  const effectiveEnforceGate = options.enforceGate || Boolean(userConfig?.enforceGate);
+  const effectiveOptions: ReportCliOptions = {
+    ...options,
+    mode: effectiveMode,
+    outDir: effectiveOutDir,
+    target: effectiveTarget,
+    enforceGate: effectiveEnforceGate,
+  };
+  const effectiveGoldenRunner = customGoldenRunner ?? userConfig?.goldenCaseRunner;
+
+  const absOutDir = resolve(cwd, effectiveOptions.outDir);
   mkdirSync(absOutDir, { recursive: true });
+
+  // Fast path: custom user suite via `--config` (bypasses built-in refund demo & reference cassette)
+  if (userConfig?.cases && userConfig.includeBuiltInCases !== true) {
+    const customReport = buildSuiteReport({
+      suiteName: userConfig.suiteName ?? 'Custom Agent Eval Suite',
+      mode: effectiveOptions.mode,
+      target: effectiveOptions.target,
+      cases: userConfig.cases,
+    });
+    const calcAbs = resolve(cwd, 'tools/wilson-calculator.html');
+    const relCalcUrl = existsSync(calcAbs)
+      ? relative(absOutDir, calcAbs).split('\\').join('/')
+      : undefined;
+    const jsonPath = resolve(absOutDir, 'eval-report.json');
+    const xmlPath = resolve(absOutDir, 'eval-report.xml');
+    const htmlPath = resolve(absOutDir, 'eval-report.html');
+    const mdPath = resolve(absOutDir, 'eval-summary.md');
+    const qaHtmlPath = resolve(absOutDir, 'qa-labelling.html');
+    const markdown = renderMarkdownSummary(customReport);
+
+    writeFileSync(jsonPath, renderReportJson(customReport), 'utf-8');
+    writeFileSync(xmlPath, renderJUnitXml(customReport), 'utf-8');
+    writeFileSync(
+      htmlPath,
+      renderReportHtml(customReport, relCalcUrl ? { calculatorUrl: relCalcUrl } : undefined),
+      'utf-8',
+    );
+    writeFileSync(mdPath, markdown, 'utf-8');
+
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`, 'utf-8');
+    }
+
+    let prDiff: PrRegressionDiffReport | undefined;
+    let prDiffPath: string | undefined;
+    if (effectiveOptions.baselinePath) {
+      const absBaselinePath = resolve(cwd, effectiveOptions.baselinePath);
+      if (existsSync(absBaselinePath)) {
+        const baselineReport = JSON.parse(readFileSync(absBaselinePath, 'utf-8')) as EvalSuiteReport;
+        prDiff = compareReports(baselineReport, customReport);
+        const prDiffMarkdown = renderPrDiffCommentMarkdown(prDiff);
+        prDiffPath = effectiveOptions.prDiffOutPath
+          ? resolve(cwd, effectiveOptions.prDiffOutPath)
+          : resolve(absOutDir, 'pr-diff.md');
+        mkdirSync(dirname(prDiffPath), { recursive: true });
+        writeFileSync(prDiffPath, prDiffMarkdown, 'utf-8');
+        if (process.env.GITHUB_STEP_SUMMARY) {
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${prDiffMarkdown}\n`, 'utf-8');
+        }
+      }
+    }
+
+    return {
+      report: customReport,
+      ...(prDiff ? { prDiff } : {}),
+      filesWritten: {
+        json: jsonPath,
+        xml: xmlPath,
+        html: htmlPath,
+        markdown: mdPath,
+        qaHtml: qaHtmlPath,
+        ...(prDiffPath ? { prDiff: prDiffPath } : {}),
+      },
+    };
+  }
+
+  options = effectiveOptions;
+  customGoldenRunner = effectiveGoldenRunner;
 
   const historyFilePath = options.historyPath
     ? resolve(cwd, options.historyPath)
@@ -464,7 +596,8 @@ export async function generateEvalSuiteReport(
   };
 
   // Configure Stage 3 -> Stage 4 judges (live CachedRubricJudge only when --record + API keys exist; otherwise honest [SIMULATED] heuristic)
-  const useLiveCheapJudge = options.record && Boolean(process.env.GEMINI_API_KEY);
+  const useLiveCheapJudge =
+    options.record && Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
   const useLiveStrongJudge = options.record && Boolean(process.env.ANTHROPIC_API_KEY);
 
   const cheapJudge: TieredJudgeRunner = useLiveCheapJudge
@@ -1136,10 +1269,12 @@ export async function generateEvalSuiteReport(
   }
 
   // Idea 5: Stratified Mutations (Author Synthetic vs Placeholder Templates vs Real External Buckets)
-  const authorSyntheticReport = await evaluateRefundMutationCatalog();
-  const mutationSummary = await evaluateStratifiedMutationSuite({
-    authorSyntheticReport,
-  });
+  const skipMutations = userConfig?.skipBuiltInMutations ?? Boolean(customGoldenRunner);
+  const mutationSummary = skipMutations
+    ? undefined
+    : await evaluateStratifiedMutationSuite({
+        authorSyntheticReport: await evaluateRefundMutationCatalog(),
+      });
 
   // Idea 2 & 5: Honest Dual-QA Calibration Summary + qa-labelling.html artifact
   const calibrationSummary = await resolveCalibrationSummary(cwd, absOutDir);

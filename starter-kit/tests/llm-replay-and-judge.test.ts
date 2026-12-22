@@ -199,14 +199,14 @@ describe('LLM Call Replay, Cached Rubric Judge & Cohen Kappa Calibration', () =>
       id: 'self-grade-case',
       title: 'Self-grading check',
       priority: 'blocker',
-      failureClass: 'silent_empty_success',
+      failureClass: 'silent_failure',
       split: 'dev',
       status: 'active',
       owner: 'qa',
-      provenance: { source: 'curated', createdAt: '2026-12-12T12:00:00.000Z' },
+      provenance: { kind: 'synthetic', redacted: true, addedBy: 'qa', addedOn: '2026-12-12' },
       turns: [{ role: 'user', content: 'Check ORD-404' }],
-      environment: { mode: 'replay', networkAccess: false },
-      limits: { maxSteps: 5, maxCostUsd: 0.05, maxMs: 5000, maxRetriesPerTool: 1, maxIdenticalCalls: 2 },
+      environment: { allowedTools: ['lookup_order'] },
+      limits: { maxSteps: 5, maxCostUsd: 0.05, maxMs: 5000 },
       expect: { trace: [], finalOutput: [rubricAssertion] },
       scoring: {
         report: { metric: 'pass_pow_k', k: 3 },
@@ -391,5 +391,51 @@ describe('LLM Call Replay, Cached Rubric Judge & Cohen Kappa Calibration', () =>
     expect(suite.totals.cacheSavedUsd).toBeCloseTo(0.02, 6);
     expect(renderReportHtml(suite)).toContain('$0.0060/run');
     expect(renderMarkdownSummary(suite)).toContain('$0.0060/run');
+  });
+
+  it('falls back to GOOGLE_API_KEY in Gemini judge transport when GEMINI_API_KEY is unset', async () => {
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevGoogle = process.env.GOOGLE_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    process.env.GOOGLE_API_KEY = 'google-fallback-test-key';
+    let capturedUrl = '';
+
+    try {
+      const transport = createFetchJudgeTransport({
+        provider: 'gemini',
+        model: 'gemini-2.5-flash',
+        fetchImpl: (async (input: string | URL | Request) => {
+          capturedUrl = String(input);
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [{ text: '{"passed": true, "score": 0.9, "rationale": "Grounded."}' }],
+                  },
+                },
+              ],
+              usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 10 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }) as typeof fetch,
+      });
+
+      const res = await transport({
+        rubricId: 'r-google-fallback',
+        criteria: 'Be grounded.',
+        outputText: 'Order not found.',
+        model: 'gemini-2.5-flash',
+        threshold: 0.7,
+      });
+      expect(res.passed).toBe(true);
+      expect(capturedUrl).toContain('key=google-fallback-test-key');
+    } finally {
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGemini;
+      if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = prevGoogle;
+    }
   });
 });

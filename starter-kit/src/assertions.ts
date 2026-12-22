@@ -19,6 +19,7 @@ export interface TrajectoryOptions {
  * Verifies the agent followed the expected tool-call sequence and stayed
  * within step bounds ("Right Answer, Wrong Path" protection).
  *
+ * @deprecated Use v2 `evaluateTraceAssertions` with `{ kind: "subsequence" }` and `{ kind: "max_steps" }` from `production-agent-testing-kit/harness`.
  * @see evaluateTraceAssertions — Recommended v2 declarative assertion engine (`subsequence`, `max_steps`).
  */
 export function assertFollowedTrajectory(
@@ -65,6 +66,7 @@ export function assertFollowedTrajectory(
  * Catches silent failures where a tool returned 'empty' or 'error' (e.g. HTTP 200
  * with an empty payload), yet the agent still claimed success without a subsequent 'ok' call.
  *
+ * @deprecated Use v2 `evaluateTraceAssertions` with `{ kind: "no_silent_empty_success" }` from `production-agent-testing-kit/harness`.
  * @see evaluateTraceAssertions — Recommended v2 assertion (`{ kind: "no_silent_empty_success", criticalTools }`).
  */
 export function assertNoSilentEmptySuccess(
@@ -98,6 +100,7 @@ export function assertNoSilentEmptySuccess(
  * 2. If the agent claims success after a write, at least one write call must have status 'ok'
  *    or be confirmed by a subsequent read-back tool call returning 'ok'.
  *
+ * @deprecated Use v2 `evaluateTraceAssertions` with `{ kind: "read_back_before_retry" }` from `production-agent-testing-kit/harness`.
  * @see evaluateTraceAssertions — Recommended v2 assertion (`{ kind: "read_back_before_retry", writeTool, readTool }`).
  */
 export function assertReadBackAfterWrite(
@@ -141,6 +144,7 @@ export function assertReadBackAfterWrite(
  * retries of the same failed/unknown write reuse the same key (no per-attempt
  * timestamp or fresh UUID inside the retry wrapper).
  *
+ * @deprecated Use v2 `evaluateTraceAssertions` with `{ kind: "idempotency_key_present" }` from `production-agent-testing-kit/harness`.
  * @see evaluateTraceAssertions — Recommended v2 assertion (`{ kind: "idempotency_key_present", tools }`).
  */
 export function assertWriteIdempotency(
@@ -184,6 +188,7 @@ export interface ProgressOptions {
  * Catches "activity without progress" loops where a polling/stateful tool
  * repeatedly reports progressDelta <= 0 without advancing the goal state.
  *
+ * @deprecated Use v2 `evaluateTraceAssertions` with `{ kind: "no_identical_calls_over" }` from `production-agent-testing-kit/harness`.
  * @see evaluateTraceAssertions — Recommended v2 assertion (`{ kind: "no_identical_calls_over", max }`).
  */
 export function assertProgressMade(
@@ -216,6 +221,8 @@ export function assertProgressMade(
 
 /**
  * Validates intermediate tool arguments against strict Zod schemas.
+ *
+ * @deprecated Use Zod schema validation in your tool wrappers or v2 `validateTrace` / `validateTestCase`.
  */
 export function assertValidToolSchemas(
   trace: AgentTrace,
@@ -237,6 +244,7 @@ export function assertValidToolSchemas(
  * Catches reasoning-model token exhaustion where finishReason is 'length'
  * and outputText is empty.
  *
+ * @deprecated Use v2 `evaluateTraceAssertions` with `{ kind: "finish_reason_not", values: ["length"] }` from `production-agent-testing-kit/harness`.
  * @see evaluateTraceAssertions — Recommended v2 assertion (`{ kind: "finish_reason_not", values: ["length"] }`).
  */
 export function assertNoEmptyFinishReason(trace: AgentTrace): void {

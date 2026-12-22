@@ -58,7 +58,7 @@ function makeToolErrorTrace(): Trace {
         type: 'tool_call',
         callId: 'call-1',
         tool: 'issue_refund',
-        sideEffect: 'write_idempotent',
+        sideEffect: 'write',
         args: { orderId: '1042' },
         attempt: 1,
         status: 'error',

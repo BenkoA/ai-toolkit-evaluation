@@ -1,6 +1,6 @@
 // agent-under-test.ts: Pluggable AgentUnderTest interface, component/case SHA-256 hashing,
 // hash-keyed recording & $0 replay store, provider-backed multi-step tool loop agent,
-// and the "Gemini 4 Carbon" Support & Refund Reference Agent.
+// and the Support & Refund Reference Agent (default model: 'gemini-2.5-pro').
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -39,17 +39,17 @@ import {
 import { redactValue } from './pipeline.js';
 import type { FaultKind, FaultSpec, Snapshot, Trace } from './schemas.js';
 
-export const REFERENCE_AGENT_MODEL = 'Gemini 4 Carbon';
-export const REFERENCE_AGENT_MODEL_ID = 'gemini-4-carbon';
+export const REFERENCE_AGENT_MODEL = 'gemini-2.5-pro';
+export const REFERENCE_AGENT_MODEL_ID = 'gemini-2.5-pro';
 export const DEFAULT_REFERENCE_RECORDINGS_REL_PATH =
-  'cassettes/gemini_4_carbon_reference.recordings.json';
+  'cassettes/reference_agent.recordings.json';
 
 export type AgentProvider = 'openai' | 'anthropic' | 'gemini' | 'custom';
 
 export interface AgentSpec {
   id: string;
   provider: AgentProvider;
-  /** Display or API model identifier, e.g. 'Gemini 4 Carbon' or 'gemini-4-carbon' */
+  /** Display or API model identifier, e.g. 'gemini-2.5-flash' or 'gpt-4.1-mini' */
   model: string;
   systemPrompt: string;
   /** Optional modular prompt sections (e.g. { core, refund_policy, multilingual, security }) for fine-grained impact analysis */
@@ -195,7 +195,8 @@ export function computeAgentCaseHash(
 /* ------------------------------------------------------------------ */
 
 export interface AgentRecordedTurn {
-  request: LlmRequest;
+  /** Persisted request snapshot; `tools` and `system` are omitted because `componentHashes` tracks them. */
+  request: Omit<LlmRequest, 'tools' | 'system'> & Partial<Pick<LlmRequest, 'tools' | 'system'>>;
   response: LlmResponse;
   estimatedCostUsd: number;
 }
@@ -719,7 +720,12 @@ export function createToolLoopAgent(options: ToolLoopAgentOptions): AgentUnderTe
                 options.pricingOverrides,
               );
               recordedTurns.push({
-                request: reqSnapshot,
+                request: {
+                  model: reqSnapshot.model,
+                  messages: reqSnapshot.messages,
+                  temperature: reqSnapshot.temperature,
+                  ...(reqSnapshot.maxTokens !== undefined ? { maxTokens: reqSnapshot.maxTokens } : {}),
+                },
                 response: resp,
                 estimatedCostUsd: est,
               });
@@ -1382,7 +1388,7 @@ export interface CreateGeminiCarbonReferenceAgentOptions {
   now?: () => number;
 }
 
-export function createGeminiCarbonReferenceAgent(
+export function createReferenceSupportAgent(
   opts: CreateGeminiCarbonReferenceAgentOptions = {},
 ): { agent: AgentUnderTest; store: AgentRecordingStore } {
   const spec = createReferenceAgentSpec(opts.specOverrides);
@@ -1409,6 +1415,9 @@ export function createGeminiCarbonReferenceAgent(
 
   return { agent, store };
 }
+
+/** Backward-compatible alias for {@link createReferenceSupportAgent}. */
+export const createGeminiCarbonReferenceAgent = createReferenceSupportAgent;
 
 /* ------------------------------------------------------------------ */
 /* Reference Sandbox World for All 44 Golden Cases & Refund Scenarios  */

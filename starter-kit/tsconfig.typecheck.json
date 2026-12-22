@@ -11,9 +11,14 @@
       "production-agent-testing-kit/faults": ["./src/entries/faults.ts"],
       "production-agent-testing-kit/pipeline": ["./src/entries/pipeline.ts"],
       "production-agent-testing-kit/judge": ["./src/entries/judge.ts"],
+      "production-agent-testing-kit/rag": ["./src/rag-assertions.ts"],
+      "production-agent-testing-kit/wrappers": ["./src/framework-wrappers.ts"],
+      "production-agent-testing-kit/simulator": ["./src/simulator.ts"],
+      "production-agent-testing-kit/pr-diff": ["./src/pr-diff.ts"],
+      "production-agent-testing-kit/cli": ["./src/cli.ts"],
       "production-agent-testing-kit/*": ["./src/*.ts"]
     }
   },
-  "include": ["src/**/*", "examples/**/*", "scripts/**/*"],
-  "exclude": ["node_modules", "dist", "tests"]
+  "include": ["src/**/*", "examples/**/*", "scripts/**/*", "tests/**/*", "eval.config.example.ts"],
+  "exclude": ["node_modules", "dist"]
 }

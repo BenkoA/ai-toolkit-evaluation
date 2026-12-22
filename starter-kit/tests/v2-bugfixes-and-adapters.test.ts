@@ -197,7 +197,7 @@ describe("v2 bugfix regressions and v1 <-> v2 adapters", () => {
       ...baseTrace,
       events: [
         baseTrace.events[0],
-        { ...baseTrace.events[5], seq: 1, callId: "c1" }, // unknown create_refund
+        { ...(baseTrace.events[5] as TraceToolCallEvent), seq: 1, callId: "c1" }, // unknown create_refund
         {
           seq: 2,
           at: "2026-12-10T09:00:05.000Z",

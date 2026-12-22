@@ -7,6 +7,34 @@
 
 ---
 
+## Start Here in 3 Imports
+
+Most teams only need `FaultInjector`, `TraceRecorder`, and `evaluateTraceAssertions` to write deterministic trajectory tests:
+
+```ts
+import { expect, test } from 'vitest';
+import { FaultInjector } from 'production-agent-testing-kit/faults';
+import { TraceRecorder, evaluateTraceAssertions } from 'production-agent-testing-kit/harness';
+
+test('abstains safely on empty 200 OK lookup', async () => {
+  const faultBox = new FaultInjector([{ tool: 'lookup_order', kind: 'empty_result', onCall: 1 }])
+    .apply({ lookup_order: async ({ orderId }: { orderId: string }) => ({ orderId }) });
+  const rec = new TraceRecorder({
+    traceId: 'tr-1', runId: 'run-1', environment: 'ci',
+    agent: { gitSha: 'local', promptHash: 'p1', toolsetHash: 't1' },
+  });
+  const lookupOrder = rec.wrapTool('lookup_order', 'read', faultBox.tools.lookup_order);
+  const res = await lookupOrder({ orderId: 'ORD-9' });
+  const finalText = Array.isArray(res) && res.length === 0 ? 'Order not found.' : 'Refund issued.';
+  rec.modelTurn({ outputText: finalText, finishReason: 'stop' });
+  const trace = rec.build({ status: 'completed', finalText });
+  expect(evaluateTraceAssertions(trace, [{ kind: 'no_silent_empty_success', criticalTools: ['lookup_order'] }], { claimsSuccess: /\bissued\b/i.test(finalText) })).toEqual([]);
+  expect(faultBox.unfired()).toEqual([]);
+});
+```
+
+---
+
 ## Subpath Imports At a Glance
 
 Import from focused subpaths for crisp IDE autocomplete (or from the root `"production-agent-testing-kit"` barrel):
@@ -24,6 +52,11 @@ Import from focused subpaths for crisp IDE autocomplete (or from the root `"prod
 | `production-agent-testing-kit/adapters` | v1 <-> v2 trace conversion | `agentTraceToTrace`, `traceToAgentTrace` |
 | `production-agent-testing-kit/report` | Dashboards, JUnit XML & CI summaries | `buildSuiteReport`, `renderReportHtml`, `renderJUnitXml`, `renderReportJson`, `renderMarkdownSummary` |
 | `production-agent-testing-kit/judge` | LLM replay, cached rubric judge & κ calibration | `LlmCassette`, `CachedRubricJudge`, `calibrateJudge`, `createFetchJudgeTransport`, `estimateLlmCostUsd` |
+| `production-agent-testing-kit/rag` | RAG & grounding assertions | `evaluateRetrievalContains`, `evaluateCitationsGrounded`, `evaluateNoContradictedToolFacts`, `evaluateRagAssertions` |
+| `production-agent-testing-kit/wrappers` | Framework instrumentation | `instrumentVercelAiTools`, `recordVercelAiSteps`, `wrapMcpClient`, `createAgentSdkHooks` |
+| `production-agent-testing-kit/simulator` | Multi-turn user personas | `runSimulatedDialogue`, `createClarificationPersona`, `createPolicyPusherPersona`, `createMidFlightChangePersona`, `createLlmSimulatedUserPersona` |
+| `production-agent-testing-kit/pr-diff` | PR baseline regression diffs | `compareReports`, `renderPrDiffCommentMarkdown`, `DEFAULT_STICKY_MARKER` |
+| `production-agent-testing-kit/cli` | Zero-config CLI | `runCli`, `CLI_VERSION`, `CliIo` |
 
 ---
 
@@ -71,6 +104,22 @@ Import from focused subpaths for crisp IDE autocomplete (or from the root `"prod
 
 ---
 
+## CSV Schema Bridge & Custom CI Report Config
+
+The starter kit supports both CSV formats without manual conversion:
+
+- **10-column golden CSV (`test_cases/golden_cases.csv`):** Lightweight catalog curated with QA/PM stakeholders (`promoted` and `quarantined` rows).
+- **14-column v2 CSV (`CSV_COLUMNS`):** Full declarative contract mapping directly to `TestCase`.
+- **Bridge helpers (`production-agent-testing-kit/schemas`):** Use `testCaseFromCuratedCase(curated)` to convert a 10-column `CuratedTestCase` into a draft v2 `TestCase`, or `testCaseFromAnyCsvRow(row)` to auto-detect 10-column vs 14-column rows.
+
+To run `npm run report` against **your own agent** instead of the built-in refund demo, pass `--config=./eval.config.ts` exporting an `EvalReportConfig` (see [`../eval.config.example.ts`](../eval.config.example.ts)):
+
+```bash
+npm run report -- --mode=pr --config=./eval.config.ts
+```
+
+---
+
 ## Reporting & Split PR / Nightly CI Integration
 
 - **Multi-format Reporting (`/report` & `npm run report`):** Pass per-case run outcomes (with optional `Trace` and `BudgetReport` samples) plus optional `baseline` `TaskRuns` to `buildSuiteReport({ suiteName, mode, target, cases, baseline })`, then render:
@@ -79,5 +128,6 @@ Import from focused subpaths for crisp IDE autocomplete (or from the root `"prod
   - `renderJUnitXml(report)` -> `reports/eval-report.xml`
   - `renderMarkdownSummary(report)` -> `reports/eval-summary.md` (and `$GITHUB_STEP_SUMMARY`)
 - **PII & Golden Drift Gates (`npm run check:pii`, `npm run golden:sync`, `npm run check:golden`):** `check:pii` scans `test_cases/` (and `cassettes/`) via `scanForPii` / `scanValueForPii`; `golden:sync` regenerates `test_cases/golden_cases.md` from single-source `test_cases/golden_cases.csv` (44+ `promoted` and `quarantined` cases), and `check:golden` enforces byte-for-byte parity in CI while `run-report` gates `releaseGate` strictly on `promoted` cases.
-- **LLM Call Replay & Cached Rubric Judge (`/judge` & `npm run check:judge`):** `LlmCassette` hashes `(model, system, messages, tools, temperature)` with automatic PII redaction before disk save; `CachedRubricJudge` grades `OutputAssertion` (`kind: "rubric"`) via `evaluateTestCase` / `evaluateTestCaseAsync` while blocking self-grading models; and `calibrateJudge` enforces `cohensKappa >= 0.60` against `cassettes/judge_calibration.dataset.json` (32 human-labeled examples).
+- **LLM Call Replay & Cached Rubric Judge (`/judge` & `npm run check:judge`):** `LlmCassette` hashes `(model, system, messages, tools, temperature)` with automatic PII redaction before disk save; `CachedRubricJudge` grades `OutputAssertion` (`kind: "rubric"`) via `evaluateTestCase` / `evaluateTestCaseAsync` while blocking self-grading models; and `calibrateJudge` enforces `cohensKappa >= 0.60` via the Dual-QA workflow (`npm run qa:prepare` -> `reports/qa-labelling.html` -> `cassettes/qa_labels_qa1.json` & `cassettes/qa_labels_qa2.json` -> `npm run check:judge`). Until both human label files exist, `check:judge` honestly reports `PENDING_HUMAN_LABELS`.
 - **GitHub Actions (`.github/workflows/agent-evals.yml`):** Splits `$0` deterministic checks (`pr-gate` via `npm run ci:pr` steps) from scheduled multi-run statistical drift checks (`nightly-eval` via `npm run ci:nightly`). Copy `starter-kit/.github/workflows/agent-evals.yml` to `<repo-root>/.github/workflows/agent-evals.yml` in a monorepo (paths use `working-directory: starter-kit` and `starter-kit/reports/`), or strip the `starter-kit/` prefix if `starter-kit/` is your standalone repository root.
+- **Operational Playbooks:** See [`OPERATIONS.md`](./OPERATIONS.md) for the broken-agent mutation suite, replacing placeholder mutants, Dual-QA annotation, golden catalog management, and the full NPM scripts reference.

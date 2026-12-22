@@ -28,6 +28,7 @@ function isSensitiveKey(key: string, patterns: string[]): boolean {
  * For v2 `Trace` objects where counters like `inputTokens` and fields like `customerEmail`
  * must keep structural semantics or consistent PII pseudonyms, prefer {@link redactTrace} or {@link redactValue}.
  *
+ * @deprecated Use v2 `redactTrace` or `redactValue` from `production-agent-testing-kit/pipeline`.
  * @see redactTrace — Recommended v2 trace redactor with consistent PII pseudonyms (`production-agent-testing-kit/pipeline`).
  * @see redactValue — Recommended v2 value redactor using `SENSITIVE_KEYS` + `DEFAULT_RULES`.
  */
@@ -100,6 +101,8 @@ export interface RecorderOptions {
  * Records live tool invocations once into a portable JSON cassette so multi-run
  * capability tests (N = 3..20) isolate model sampling variance from staging flakiness.
  * Scrubs tokens and auth headers on write by default.
+ *
+ * @deprecated Use v2 `TraceRecorder` (`production-agent-testing-kit/harness`) and `LlmCassette` (`production-agent-testing-kit/judge`).
  */
 export function createToolRecorder(
   cassetteId: string,
@@ -175,6 +178,8 @@ export interface ReplayOptions {
 
 /**
  * Replays recorded tool responses deterministically without touching live APIs or DBs.
+ *
+ * @deprecated Use v2 `LlmCassette` (`production-agent-testing-kit/judge`) or `TestCase.environment.toolStubs`.
  */
 export function createToolReplayer(
   cassette: ToolCassette,

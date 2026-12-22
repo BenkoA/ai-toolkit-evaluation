@@ -2,7 +2,27 @@
   "name": "production-agent-testing-kit",
   "version": "0.1.0",
   "description": "TypeScript trajectory evaluation harness, silent-failure assertions, Wilson confidence calculator, and 1-click failure ingestion for production AI agents.",
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "keywords": [
+    "ai-agents",
+    "evaluation",
+    "testing",
+    "llm",
+    "trajectory",
+    "fault-injection",
+    "wilson-score",
+    "ci",
+    "typescript"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BenkoA/ai-toolkit-evaluation.git",
+    "directory": "starter-kit"
+  },
+  "homepage": "https://github.com/BenkoA/ai-toolkit-evaluation#readme",
+  "bugs": {
+    "url": "https://github.com/BenkoA/ai-toolkit-evaluation/issues"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -100,10 +120,15 @@
     "dist",
     "tools",
     "docs",
-    "README.md"
+    "examples",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    ".env.example",
+    "eval.config.example.ts"
   ],
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.18.0"
   },
   "scripts": {
     "test": "vitest run",
@@ -120,7 +145,7 @@
     "ci:pr": "npm run typecheck && npm run build && npm run check:pii && npm run check:golden && npm run check:judge && npm test && npm run report -- --mode=pr",
     "ci:nightly": "npm run build && node scripts/run-report.ts --mode=nightly --enforce-gate",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
-    "build": "tsc"
+    "build": "tsc && node -e \"import('node:fs').then(fs => fs.chmodSync('dist/cli.js', 0o755))\""
   },
   "dependencies": {
     "zod": "^4.6.7"

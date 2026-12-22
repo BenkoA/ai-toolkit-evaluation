@@ -63,6 +63,8 @@ export {
   validateSuite,
   validateTrace,
   testCaseFromCsvRow,
+  testCaseFromCuratedCase,
+  testCaseFromAnyCsvRow,
   type ISODate,
   type Snapshot,
   type ToolStatus,

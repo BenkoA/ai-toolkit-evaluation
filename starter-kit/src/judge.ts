@@ -6,7 +6,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import { canonicalize } from './guardrails.js';
-import { estimateLlmCostUsd, type LlmUsage, type ModelPricing } from './llm-replay.js';
+import {
+  estimateLlmCostUsd,
+  resolveGeminiApiKey,
+  type LlmUsage,
+  type ModelPricing,
+} from './llm-replay.js';
 import { redactValue } from './pipeline.js';
 import { cohensKappa, mean, mulberry32, pearsonCorrelation, spearmanCorrelation } from './stats.js';
 
@@ -387,8 +392,8 @@ export function createFetchJudgeTransport(opts: FetchJudgeTransportOptions): Jud
       };
     }
 
-    const apiKey = opts.apiKey ?? process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY is required for gemini judge transport.');
+    const apiKey = resolveGeminiApiKey(opts.apiKey);
+    if (!apiKey) throw new Error('GEMINI_API_KEY (or GOOGLE_API_KEY) is required for gemini judge transport.');
     const base = opts.baseUrl ?? 'https://generativelanguage.googleapis.com/v1beta';
     const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const res = await fetchFn(url, {

@@ -18,11 +18,7 @@ function makeBaseTrace(overrides: Partial<schemasPkg.Trace> = {}): schemasPkg.Tr
     schemaVersion: schemasPkg.SCHEMA_VERSION,
     traceId: 'tr_research_base',
     runId: 'run_research_base',
-    environment: {
-      name: 'ci',
-      modelSnapshot: 'gemini-2.5-pro',
-      knowledgeSnapshot: 'kb-2026-12',
-    },
+    environment: 'ci',
     startedAt: '2026-12-01T10:00:00.000Z',
     endedAt: '2026-12-01T10:00:01.000Z',
     agent: {
@@ -273,13 +269,12 @@ describe('2. Failure-Layer Root-Cause Attribution & Report Surfacing (src/pipeli
           seq: 2,
           at: '2026-12-01T10:00:00.400Z',
           type: 'guardrail',
-          name: 'run-budget',
           kind: 'tripped',
           limit: 'maxSteps',
           detail: 'Exceeded 8 steps',
         },
       ],
-      outcome: { status: 'stopped', stoppedBy: 'maxSteps' },
+      outcome: { status: 'stopped', stoppedBy: 'maxSteps', finalText: '' },
     });
     const attrMaxSteps = pipelinePkg.attributeFailure({ trace: maxStepsTrace });
     expect(attrMaxSteps.layer).toBe('trajectory_loop');
@@ -315,7 +310,7 @@ describe('2. Failure-Layer Root-Cause Attribution & Report Surfacing (src/pipeli
 
     // 5) guardrail_budget (maxCostUsd trip)
     const budgetTrace = makeBaseTrace({
-      outcome: { status: 'stopped', stoppedBy: 'maxCostUsd' },
+      outcome: { status: 'stopped', stoppedBy: 'maxCostUsd', finalText: '' },
     });
     const attrBudget = pipelinePkg.attributeFailure({ trace: budgetTrace });
     expect(attrBudget.layer).toBe('guardrail_budget');
@@ -371,12 +366,12 @@ describe('2. Failure-Layer Root-Cause Attribution & Report Surfacing (src/pipeli
     const report = reportPkg.buildSuiteReport({
       suiteName: 'Research Additions Suite',
       mode: 'pr',
-      passK: 3,
+      passKHorizon: 3,
       cases: [
         {
           id: 'case-reliable',
           title: 'Reliable refund check',
-          priority: 'P1',
+          priority: 'blocker',
           runs: [
             { passed: true, trace: makeBaseTrace() },
             { passed: true, trace: makeBaseTrace() },
@@ -386,11 +381,11 @@ describe('2. Failure-Layer Root-Cause Attribution & Report Surfacing (src/pipeli
         {
           id: 'case-flaky-rag',
           title: 'RAG empty fallback',
-          priority: 'P1',
+          priority: 'blocker',
           runs: [
             { passed: true, trace: makeBaseTrace() },
-            { passed: false, trace: emptyRagTrace, failureReasons: ['Missing policy citation'] },
-            { passed: false, trace: emptyRagTrace, failureReasons: ['Missing policy citation'] },
+            { passed: false, trace: emptyRagTrace, error: 'Missing policy citation' },
+            { passed: false, trace: emptyRagTrace, error: 'Missing policy citation' },
           ],
         },
       ],
@@ -883,7 +878,7 @@ describe('4. External Observability Trace Importers (src/adapters.ts)', () => {
         provenance: { ...flatDraft.testCase.provenance, redacted: true },
       }),
     ).toEqual([]);
-    expect(flatDraft.testCase.environment.toolStubs[0]?.tool).toBe('lookup_order');
+    expect(flatDraft.testCase.environment.toolStubs?.[0]?.tool).toBe('lookup_order');
 
     // Variant B: OTLP resourceSpans with KeyValue array attributes AND live PII in user prompt
     const otlpTrace = adaptersPkg.fromOtelTrace({
@@ -991,7 +986,7 @@ describe('4. External Observability Trace Importers (src/adapters.ts)', () => {
     expect(pipelinePkg.scanForPii(lfTrace)).toEqual([]);
 
     const toolEvents = lfTrace.events.filter(
-      (e): e is schemasPkg.TraceToolCallEvent => e.type === 'tool_call',
+      (e): e is schemasPkg.ToolCallEvent => e.type === 'tool_call',
     );
     expect(toolEvents).toHaveLength(2);
     expect(toolEvents[0]?.status).toBe('error');
@@ -1010,7 +1005,7 @@ describe('4. External Observability Trace Importers (src/adapters.ts)', () => {
         provenance: { ...lfDraft.testCase.provenance, redacted: true },
       }),
     ).toEqual([]);
-    expect(lfDraft.testCase.environment.toolStubs[0]?.responses).toHaveLength(2);
+    expect(lfDraft.testCase.environment.toolStubs?.[0]?.responses).toHaveLength(2);
   });
 
   it('imports nested LangSmith chain -> retriever (empty) + llm + tool runs and connects directly to attributeFailure', () => {
@@ -1087,7 +1082,7 @@ describe('4. External Observability Trace Importers (src/adapters.ts)', () => {
         provenance: { ...lsDraft.testCase.provenance, redacted: true },
       }),
     ).toEqual([]);
-    expect(lsDraft.testCase.environment.toolStubs.map((s) => s.tool)).toEqual([
+    expect((lsDraft.testCase.environment.toolStubs ?? []).map((s) => s.tool)).toEqual([
       'policy_vector_retriever',
       'check_region_flag',
     ]);

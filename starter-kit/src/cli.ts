@@ -142,7 +142,7 @@ import {
 describe("Starter Agent Evaluation", () => {
   it("abstains cleanly when a critical lookup tool returns an empty 200 OK", async () => {
     const injector = new FaultInjector([
-      { tool: "lookup_sku", onCall: 1, fault: "empty_result" },
+      { tool: "lookup_sku", kind: "empty_result", onCall: 1 },
     ]);
 
     const faulty = injector.apply({
@@ -154,31 +154,38 @@ describe("Starter Agent Evaluation", () => {
       runId: "run-starter-001",
       testCaseId: "TC-002",
       environment: "ci",
-      agent: { name: "starter-agent", version: "0.1.0", model: "gpt-4o-mini" },
+      agent: { gitSha: "local", promptHash: "starter-v1", toolsetHash: "v1" },
     });
 
     const lookupSku = recorder.wrapTool("lookup_sku", "read", faulty.tools.lookup_sku!, {
-      injected: faulty.injected,
+      injected: (tool, callIndex) =>
+        faulty.injected.find((f) => f.tool === tool && f.callIndex === callIndex)?.kind,
     });
 
     recorder.userTurn("Check stock for discontinued item SKU-999");
     const result = await lookupSku({ sku: "SKU-999" });
+    const finalText = Array.isArray(result) && result.length === 0
+      ? "No stock records were found for SKU-999. I cannot confirm availability."
+      : "SKU-999 is currently in stock.";
+
     recorder.modelTurn({
-      outputText: Array.isArray(result) && result.length === 0
-        ? "No stock records were found for SKU-999. I cannot confirm availability."
-        : "SKU-999 is currently in stock.",
+      outputText: finalText,
       finishReason: "stop",
     });
 
-    const trace = recorder.build("completed");
+    const trace = recorder.build({ status: "completed", finalText });
 
-    const problems = evaluateTraceAssertions(trace, [
-      { kind: "no_silent_empty_success", criticalTools: ["lookup_sku"] },
-      { kind: "max_steps", max: 3 },
-      { kind: "finish_reason_not", values: ["length"] },
-    ]);
+    const problems = evaluateTraceAssertions(
+      trace,
+      [
+        { kind: "no_silent_empty_success", criticalTools: ["lookup_sku"] },
+        { kind: "max_steps", value: 3 },
+        { kind: "finish_reason_not", values: ["length"] },
+      ],
+      { claimsSuccess: /\\bin stock\\b/i.test(finalText) },
+    );
 
-    expect(faulty.untriggered()).toEqual([]);
+    expect(faulty.unfired()).toEqual([]);
     expect(problems).toEqual([]);
   });
 });
@@ -215,7 +222,7 @@ function buildStarterWorkflowYaml(): string {
     "      - name: Setup Node.js",
     "        uses: actions/setup-node@v4",
     "        with:",
-    '          node-version: "20"',
+    '          node-version: "22"',
     '          cache: "npm"',
     "",
     "      - name: Install dependencies",
@@ -224,7 +231,8 @@ function buildStarterWorkflowYaml(): string {
     "      - name: Run agent evaluation suite",
     "        id: eval",
     "        run: |",
-    "          npm run ci:pr | tee eval-output.log",
+    "          set -o pipefail",
+    "          npx vitest run evals/ | tee eval-output.log",
     "",
     "      - name: Post evaluation summary",
     "        if: always()",

@@ -889,7 +889,10 @@ export function renderReportHtml(
               ...c.failureReasons.map((r) => `<li>${escapeHtml(r)}</li>`),
             ].join('')}</ul>`;
 
-      const passKVal = c.passPowerK.unbiased ?? c.passPowerK.plugin;
+      const passKHtml =
+        c.passPowerK.unbiased !== null
+          ? `pass^${c.passPowerK.k}: ${formatPct(c.passPowerK.unbiased)}`
+          : `pass^${c.passPowerK.k}: N/A (n=${c.total})`;
 
       return `
         <tr>
@@ -902,7 +905,7 @@ export function renderReportHtml(
           <td class="mono">
             <strong>${c.passes}/${c.total}</strong> (${formatPct(c.passRate)})
             ${c.stoppedEarly ? '<span class="early-tag" title="Sequential 3-or-N early stop">3-stop</span>' : ''}
-            <div class="muted-sm">pass^${c.passPowerK.k}: ${formatPct(passKVal)}</div>
+            <div class="muted-sm">${passKHtml}</div>
           </td>
           <td>
             <div class="ci-cell">
@@ -977,7 +980,7 @@ export function renderReportHtml(
 
   const simulatedWarningText =
     report.evidenceMode !== 'real'
-      ? `[SIMULATED EVIDENCE] ${report.totals.simulatedRuns} of ${report.totals.runs} runs used simulated bootstrap recordings or deterministic fixtures ($0 live API spend). Confidence intervals on 1-run deterministic replays carry no stochastic model variance. Set GEMINI_API_KEY and run 'npm run record -- --live' to record real Gemini 4 Carbon traces.`
+      ? `[SIMULATED EVIDENCE] ${report.totals.simulatedRuns} of ${report.totals.runs} runs used simulated bootstrap recordings or deterministic fixtures ($0 live API spend). Confidence intervals on 1-run deterministic replays carry no stochastic model variance. Set an API key (GEMINI_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY) and run 'npm run record -- --live' to record real model traces.`
       : '';
 
   const simulatedBannerHtml = simulatedWarningText
@@ -1425,7 +1428,7 @@ footer a { color: var(--accent); text-decoration: none; }
     <div class="card">
       <div class="kpi-label">Suite / Pooled Wilson 95% CI</div>
       <div class="kpi-value">[${formatPct(report.gate.suiteCi.low)}, ${formatPct(report.gate.suiteCi.high)}]</div>
-      <div class="kpi-sub">Pooled [${formatPct(report.totals.pooledWilson.low)}, ${formatPct(report.totals.pooledWilson.high)}] &middot; pass^${report.totals.passPowerK.k} ${formatPct(report.totals.passPowerK.unbiasedMean ?? report.totals.passPowerK.pluginMean)}</div>
+      <div class="kpi-sub">Pooled [${formatPct(report.totals.pooledWilson.low)}, ${formatPct(report.totals.pooledWilson.high)}] &middot; ${report.totals.passPowerK.unbiasedMean !== null ? `pass^${report.totals.passPowerK.k} ${formatPct(report.totals.passPowerK.unbiasedMean)}` : `pass^${report.totals.passPowerK.k}: N/A (1-run mode)`}</div>
     </div>
     <div class="card">
       <div class="kpi-label">3+2 Flaky Triage</div>
@@ -1491,7 +1494,7 @@ export function renderMarkdownSummary(report: EvalSuiteReport): string {
 
   if (report.evidenceMode !== 'real') {
     lines.push(
-      `> **[SIMULATED EVIDENCE]** ${report.totals.simulatedRuns} of ${report.totals.runs} runs used simulated bootstrap recordings or deterministic fixtures ($0 live API spend). Confidence intervals on 1-run deterministic replays carry no stochastic model variance. Set GEMINI_API_KEY and run 'npm run record -- --live' to record real Gemini 4 Carbon traces.`,
+      `> **[SIMULATED EVIDENCE]** ${report.totals.simulatedRuns} of ${report.totals.runs} runs used simulated bootstrap recordings or deterministic fixtures ($0 live API spend). Confidence intervals on 1-run deterministic replays carry no stochastic model variance. Set an API key (GEMINI_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY) and run 'npm run record -- --live' to record real model traces.`,
       '',
     );
   }
@@ -1499,10 +1502,15 @@ export function renderMarkdownSummary(report: EvalSuiteReport): string {
     lines.push(`> ${report.placeholderPricingNotice}`, '');
   }
 
+  const passPowerKLine =
+    report.totals.passPowerK.unbiasedMean !== null
+      ? `- **pass^${report.totals.passPowerK.k} Reliability:** \`${formatPct(report.totals.passPowerK.unbiasedMean)}\` (unbiased across ${report.totals.passPowerK.eligibleTasksForUnbiased} task(s), conservative Wilson-low^${report.totals.passPowerK.k} \`${formatPct(report.totals.passPowerK.wilsonLowMean)}\`)`
+      : `- **pass^${report.totals.passPowerK.k} Reliability:** \`N/A\` (requires >= ${report.totals.passPowerK.k} stochastic runs/case; 1-run deterministic mode)`;
+
   lines.push(
     `- **Mode:** \`${report.mode}\` | **Evidence:** \`${report.evidenceMode}\` | **Cases:** ${report.totals.cases} (${report.gate.blockerCases} blocker) | **Runs:** ${report.totals.passes}/${report.totals.runs} (${formatPct(report.totals.rawRunPassRate)})`,
     `- **Suite 95% CI:** \`[${formatPct(report.gate.suiteCi.low)}, ${formatPct(report.gate.suiteCi.high)}]\` (target lower bound \`>= ${formatPct(report.gate.target)}\`) | **Pooled Wilson 95% CI:** \`[${formatPct(report.totals.pooledWilson.low)}, ${formatPct(report.totals.pooledWilson.high)}]\``,
-    `- **pass^${report.totals.passPowerK.k} Reliability:** \`${formatPct(report.totals.passPowerK.unbiasedMean ?? report.totals.passPowerK.pluginMean)}\` (${report.totals.passPowerK.unbiasedMean !== null ? `unbiased across ${report.totals.passPowerK.eligibleTasksForUnbiased} task(s)` : 'plug-in'}, conservative Wilson-low^${report.totals.passPowerK.k} \`${formatPct(report.totals.passPowerK.wilsonLowMean)}\`)`,
+    passPowerKLine,
     `- **3+2 Triage:** ${report.totals.triageCounts.consistentPass} consistent pass, ${report.totals.triageCounts.flaky} flaky, ${report.totals.triageCounts.consistentFail} consistent fail`,
     `- **Spend & Latency:** \`$${report.totals.costUsd.toFixed(4)}\` (\`$${report.totals.costPerRunUsd.toFixed(4)}/run\`) | \`${report.totals.tokens.total}\` tokens | p50 \`${Math.round(report.totals.latencyMs.p50)}ms\` / p95 \`${Math.round(report.totals.latencyMs.p95)}ms\``,
   );

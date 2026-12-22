@@ -2,7 +2,7 @@
 
 Zero-bloat TypeScript trajectory harness, deterministic fault injector, runtime budget guardrails, and statistical CI release gates for multi-step tool-calling AI agents.
 
-**No API keys, cloud accounts, or LLM-as-a-judge bills required to run local checks.**
+**No API keys, cloud accounts, or LLM-as-a-judge bills required to run local checks.** Requires **Node 22.18+**.
 
 ---
 
@@ -25,7 +25,7 @@ npm install
 npm run example
 ```
 
-Sample output (`< 1.5s` on Node 20+):
+Sample output (`< 1.5s` on Node 22.18+):
 
 ```text
 Production Agent Testing Kit — Refund Support Agent Eval Demo (0 API keys)
@@ -47,7 +47,7 @@ Explore the full runnable agent and `TestCase` contract in [`examples/refund-age
 
 ## Your First Eval Test in 5 Minutes
 
-Create a Vitest test using the recommended **v2** `TraceRecorder` + `FaultInjector` + `evaluateTraceAssertions` pipeline:
+Create a Vitest test using the recommended **v2** `FaultInjector` + `TraceRecorder` + `evaluateTraceAssertions` pipeline (or run `npx agent-eval init` inside an external project to scaffold one automatically):
 
 ```ts
 import { expect, test } from 'vitest';
@@ -89,83 +89,61 @@ test('agent does not claim refund succeeded when lookup_order returns 200 OK []'
     claimsSuccess: /\bissued\b/i.test(finalText),
   });
   expect(problems).toEqual([]);
+  expect(faultBox.unfired()).toEqual([]);
 });
 ```
 
 ---
 
-## 3-Lesson Interactive Tutorial (For Devs, QA & Engineering Managers)
+## Evaluate Your Own Agent in CI (`--config` & Env Vars)
 
-Run the graded 3-lesson Vitest tutorial and hands-on exercises in [`examples/tutorial/`](./examples/tutorial/README.md):
+Point the report runner at your own suite without modifying `scripts/run-report.ts` using [`eval.config.example.ts`](./eval.config.example.ts):
+
+```bash
+npm run report -- --mode=pr --config=./eval.config.ts
+```
+
+Optional `--baseline=<path/to/eval-report.json>` and `--pr-diff-out=<file.md>` generate sticky PR regression diffs (`reports/pr-diff.md`, also appended to `$GITHUB_STEP_SUMMARY`).
+
+Local/PR checks require **zero** API keys. For live recording or nightly rubric judging, copy [`.env.example`](./.env.example) and set only the provider key(s) you use:
+
+| Variable | Purpose |
+|---|---|
+| `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | Live Gemini agent recording (`gemini-2.5-pro`) & cheap rubric judge (`gemini-2.5-flash`) |
+| `OPENAI_API_KEY` | Optional OpenAI agent/external mutant recording & rubric judge |
+| `ANTHROPIC_API_KEY` | Optional Anthropic strong judge (`claude-sonnet-4-5`) & external mutant recording |
+
+---
+
+## 3-Lesson Interactive Tutorial
+
+Run the graded 3-lesson Vitest tutorial for developers, QA, and engineering managers ([`examples/tutorial/README.md`](./examples/tutorial/README.md)):
 
 ```bash
 npm run tutorial
 ```
 
-1. **[Lesson 01 — Silent HTTP 200 Empty-Payload Failure](./examples/tutorial/01-silent-empty-200.test.ts):** Catches an agent hallucinating confirmation on `[]` and verifies the fixed abstention path.
-2. **[Lesson 02 — Duplicate Write After Client Timeout](./examples/tutorial/02-duplicate-write-after-timeout.test.ts):** Injects `timeout_after_commit` to prove blind retries create 2 refunds while `get_refund_status` read-back + harness idempotency creates exactly 1.
-3. **[Lesson 03 — Multi-Run Wilson Lower Bounds & Release Gates](./examples/tutorial/03-multi-run-wilson-gate.test.ts):** Shows why `4/5` passes (`80%` raw, `~38%` Wilson lower bound) fails `releaseGate`, and how `evaluateSequential` (3-or-8 stopping) cuts stable-case runs by 62.5%.
+1. **[Lesson 01 — Silent HTTP 200 Empty-Payload Failure](./examples/tutorial/01-silent-empty-200.test.ts):** Catches hallucinated confirmation on `[]` and verifies abstention.
+2. **[Lesson 02 — Duplicate Write After Client Timeout](./examples/tutorial/02-duplicate-write-after-timeout.test.ts):** Injects `timeout_after_commit` to prove blind retries double-refund while read-back + harness idempotency creates exactly 1.
+3. **[Lesson 03 — Multi-Run Wilson Lower Bounds & Release Gates](./examples/tutorial/03-multi-run-wilson-gate.test.ts):** Shows why `4/5` (`80%` raw, `~38%` Wilson lower bound) fails `releaseGate`, and how `evaluateSequential` cuts stable-case runs by 62.5%.
 
 ---
 
-## Architecture & Subpath Imports
+## Zero-Config CLI & Split PR / Nightly CI
 
-See **[`docs/API_GUIDE.md`](./docs/API_GUIDE.md)** for the 1-page **Top 15 Exports Cheat Sheet** and the **v1 -> v2 Mapping Table** (all Playbook v1 snippets remain 100% supported).
-
-| Subpath | Purpose |
-|---|---|
-| `production-agent-testing-kit` | Full root barrel (v2 + 100% backward-compatible v1 exports + `runMutationSuite`) |
-| `production-agent-testing-kit/schemas` | `Trace`, `TestCase`, `TraceAssertion`, `validateTrace`, `validateTestCase`, `summarizeTrace` |
-| `production-agent-testing-kit/harness` | `TraceRecorder`, `evaluateTraceAssertions` |
-| `production-agent-testing-kit/assertions` | `evaluateTraceAssertions` + v1 `assert*` helpers + RAG assertions |
-| `production-agent-testing-kit/faults` | `FaultInjector`, `withFaults`, `FakeRecordStore`, `SideEffectLedger`, `withHarnessIdempotency`, `checkStateExpectation` |
-| `production-agent-testing-kit/stats` | `wilson`, `evaluateSequential`, `mcnemarExact`, `pairedSampleSize`, `wilsonScoreInterval` |
-| `production-agent-testing-kit/compare` | `releaseGate`, `comparePaired`, `suiteRateInterval`, `triage`, `gateCommit` |
-| `production-agent-testing-kit/guardrails` | `RunBudget`, `InMemorySpendLedger`, `BudgetExceeded`, `worstCaseCostUsd` |
-| `production-agent-testing-kit/pipeline` | `redactTrace`, `scanForPii`, `scanValueForPii`, `scanFixtureDirectoriesForPii`, `draftCaseFromTrace`, `expandFromSeed`, `promoteCase` (`promote`), `captureAgentFailure`, `loadCuratedCases` |
-| `production-agent-testing-kit/adapters` | `agentTraceToTrace`, `traceToAgentTrace` |
-| `production-agent-testing-kit/report` | `buildSuiteReport`, `renderReportHtml`, `renderJUnitXml`, `renderReportJson`, `renderMarkdownSummary` |
-| `production-agent-testing-kit/judge` | `CachedRubricJudge`, `LlmCassette`, `calibrateJudge`, `checkJudgeVerbosityBias` |
-| `production-agent-testing-kit/rag` | `evaluateRetrievalContains`, `evaluateCitationsGrounded`, `evaluateNoContradictedToolFacts`, `evaluateRagAssertions` |
-| `production-agent-testing-kit/wrappers` | `instrumentVercelAiTools`, `recordVercelAiSteps`, `wrapMcpClient`, `createAgentSdkHooks` |
-| `production-agent-testing-kit/simulator` | `runSimulatedDialogue`, `createClarificationPersona`, `createPolicyPusherPersona`, `createMidFlightChangePersona`, `createLlmSimulatedUserPersona` |
-| `production-agent-testing-kit/pr-diff` | `compareReports`, `renderPrDiffCommentMarkdown`, `DEFAULT_STICKY_MARKER` |
-| `production-agent-testing-kit/cli` | `runCli`, `CLI_VERSION`, `CliIo` (`agent-eval` binary) |
+- **`npx agent-eval init [--dir=.] [--force]`** — Scaffold starter Vitest eval, `golden_cases.csv`, and GitHub Actions workflow.
+- **`npx agent-eval import-trace <input.json> --format=otel|langfuse|langsmith`** — Auto-redact, validate, and draft a quarantined `TestCase`.
+- **`npx agent-eval bias-check <items.json> [--max-verbosity-corr=0.35]`** — Audit LLM-as-a-Judge scores for verbosity bias.
+- **GitHub Actions:** Active at [`../.github/workflows/agent-evals.yml`](../.github/workflows/agent-evals.yml) (mirrored in [`.github/workflows/agent-evals.yml`](./.github/workflows/agent-evals.yml)).
+  - `pr-gate` (`$0` API cost): runs `typecheck`, `build`, `check:pii`, `check:golden`, `check:judge`, `vitest`, and `report --mode=pr`.
+  - `nightly-eval` (scheduled + manual): runs `npm run ci:nightly` with `evaluateSequential` (3-or-8 stopping), `releaseGate`, and `RunBudget` caps.
+  - *Standalone repo note:* Remove `working-directory: starter-kit` and the `starter-kit/` path prefix if `starter-kit/` is your repository root.
 
 ---
 
-## Tools, Reports, CI Workflows & Scripts
+## Documentation & Deep Dives
 
-- **Zero-Config CLI (`npx agent-eval`):**
-  - `npx agent-eval init [--dir=.] [--force]` — Scaffold starter Vitest eval, `golden_cases.csv`, and GitHub Actions workflow.
-  - `npx agent-eval import-trace <input.json> --format=otel|langfuse|langsmith` — Auto-redact, validate, and draft a quarantined regression `TestCase`.
-  - `npx agent-eval bias-check <items.json> [--max-verbosity-corr=0.35]` — Audit LLM-as-a-Judge scores for verbosity bias (exits `1` if over threshold).
-- **Executive / QA Eval Dashboard, PR Diffs & Multi-Format Reports (`npm run report`):** Generates `reports/eval-report.html` (self-contained single-file HTML dashboard with `SHIP` / `BLOCK` gate banner, Wilson 95% CI bars, 3+2 flaky triage, cost/tokens/latency KPIs, and deep link into the Wilson calculator), `reports/eval-report.json`, `reports/eval-report.xml` (JUnit XML), and `reports/eval-summary.md` (auto-appended to `$GITHUB_STEP_SUMMARY` in GitHub Actions). Pass `--baseline=<path/to/eval-report.json>` (and optional `--pr-diff-out=<file.md>`) to compute a sticky PR regression diff (`reports/pr-diff.md`, also appended to `$GITHUB_STEP_SUMMARY`; blocks with exit code `1` when combined with `--enforce-gate` and `verdict === 'BLOCK'`).
-- **PII & Secret Fixture Gate (`npm run check:pii`):** Scans all fixtures under `test_cases/` (and `cassettes/` if present) via `scanForPii` so unredacted emails, cards, phones, or API secrets never land in git.
-- **Split PR & Nightly GitHub Actions Workflow ([`.github/workflows/agent-evals.yml`](./.github/workflows/agent-evals.yml)):**
-  - **`pr-gate`** (`pull_request` / `push` to `main`, **$0 API cost**): runs typecheck, build, `check:pii`, unit tests, and `npm run report -- --mode=pr`, publishing `$GITHUB_STEP_SUMMARY` and uploading `reports/` artifacts.
-  - **`nightly-eval`** (daily `cron` + `workflow_dispatch`): runs `npm run ci:nightly` (`evaluateSequential` 3-or-8 stopping + `releaseGate` + `RunBudget` spend cap, with optional `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` secrets) and fails on gate block or budget overflow.
-  - *Path layout note:* `.github/workflows/agent-evals.yml` defaults to `working-directory: starter-kit` (`starter-kit/reports/`) so you can copy it directly to `<repo-root>/.github/workflows/agent-evals.yml` in a monorepo. If `starter-kit/` itself is your git root, remove `working-directory: starter-kit` and the `starter-kit/` path prefix.
-- **Interactive Wilson Score & Sample-Size Calculator:** Open [`tools/wilson-calculator.html`](./tools/wilson-calculator.html) directly in any browser to plan run counts and confidence gates with QA/PM stakeholders.
-- **Broken-Agent Mutation Suite ("Test the Tests"):**
-  - **Author-Coupled Synthetic Catalog:** [`examples/refund-agent/mutations.ts`](./examples/refund-agent/mutations.ts) + `runMutationSuite` verify a `6/6` kill score on author-designed refund failure modes, plus 10 author-coupled `placeholder_template` trace templates in [`test_cases/mutations/external_broken_agents.frozen.json`](./test_cases/mutations/external_broken_agents.frozen.json) (`tmpl_*`, reported separately as author-coupled).
-  - **Adding Real External Mutants (`production_incident` & `frozen_external_model`):** By default, the `production_incident` and `frozen_external_model` buckets contain **0 real external mutants** so reports never conflate author-written templates with independent generalization evidence:
-    1. *Real Production Incidents (`provenance: "production_incident"`):* Redact a real failing production `Trace` via `redactTrace` + `draftCaseFromTrace`, verify `scanValueForPii(...)` returns `[]`, append a `FrozenExternalMutantRecord` with `provenance: "production_incident"`, real ticket `sourceRef`, and `capturedAt` to `test_cases/mutations/external_broken_agents.frozen.json`, and recompute `contentIntegritySha256` via `computeFrozenMutantsHash(file.mutants)`.
-    2. *Frozen Non-Gemini External Model Batch (`provenance: "frozen_external_model"`):* Run the reference toolset against a **different** provider/model (for example `createToolLoopAgent({ spec: createReferenceAgentSpec({ provider: "openai", model: "gpt-4.1-mini" }), mode: "passthrough" })` or Anthropic `claude-haiku-4-5` in a `record-agent`-style script with `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`), capture genuine failure traces (`mutantTrace`) paired with verified `healthyTrace` runs, stamp each record with `provenance: "frozen_external_model"`, and freeze the file hash with `computeFrozenMutantsHash` (`verifyFrozenMutantIntegrity` blocks silent tampering in CI).
-- **Single-Source Golden Catalog & Seed Expansion (`npm run golden:sync` / `npm run check:golden`):** [`test_cases/golden_cases.csv`](./test_cases/golden_cases.csv) stores 44+ PII-clean failure cases (`promoted` gate-active cases + `quarantined` seed variants from `expandFromSeed` / `promoteCase`), auto-generating [`test_cases/golden_cases.md`](./test_cases/golden_cases.md) with byte-for-byte CI drift detection.
-- **Dual-QA Rubric Judge Calibration (`npm run qa:prepare` & `npm run check:judge`):** `LlmCassette` and `AgentRecordingStore` record/replay model turns by SHA-256 `(model, prompt, tools, caseInput)` with automatic PII redaction (`npm run record`). `npm run qa:prepare` samples 50 recorded outputs into [`reports/qa-labelling.html`](./reports/qa-labelling.html) for two independent human QAs to export `cassettes/qa_labels_qa1.json` and `cassettes/qa_labels_qa2.json`. Until both human label files exist, `npm run check:judge` honestly reports `PENDING_HUMAN_LABELS` (never inventing synthetic κ numbers).
-- **NPM Scripts:**
-  - `npm run record` — Inspect recording status (`--status`), seed simulated bootstrap traces (`--seed-simulated`), or record live Gemini 4 Carbon runs (`--live`)
-  - `npm run qa:prepare` — Sample 50 recorded outputs into `cassettes/qa_labelling_queue.json` and `reports/qa-labelling.html` for Dual-QA blind annotation
-  - `npm run example` — Run the 5-scenario Refund Support Agent evaluation table
-  - `npm run golden:sync` — Validate `test_cases/golden_cases.csv` and regenerate `test_cases/golden_cases.md`
-  - `npm run check:golden` — Verify `golden_cases.csv` and `golden_cases.md` are byte-for-byte in sync
-  - `npm run check:judge` — Check Dual-QA human-ceiling & judge Cohen's κ calibration (`--require-human-labels` to enforce in release gates)
-  - `npm run report` — Build and generate HTML, JSON, JUnit XML, and Markdown eval reports in `reports/`
-  - `npm run check:pii` — Scan `test_cases/` (and `cassettes/`) for unredacted PII or secrets
-  - `npm run ci:pr` — Full $0 deterministic PR pipeline (`typecheck` + `build` + `check:pii` + `check:golden` + `check:judge` + `test` + `report --mode=pr`)
-  - `npm run ci:nightly` — Multi-run sequential nightly gate (`--mode=nightly --enforce-gate`)
-  - `npm run tutorial` — Run the 3 graded tutorial lessons
-  - `npm test` — Run the full Vitest regression + tutorial suite
-  - `npm run typecheck` — Strict TypeScript check across `src/`, `examples/`, and `scripts/`
-  - `npm run build` — Compile `dist/` ESM + `.d.ts` declarations
+- **[API Decision Guide (`docs/API_GUIDE.md`)](./docs/API_GUIDE.md)** — Start Here in 3 Imports, all 17 subpath exports, Top 15 exports, CSV schema bridge, and v1 → v2 mapping table.
+- **[Operations Guide (`docs/OPERATIONS.md`)](./docs/OPERATIONS.md)** — Broken-agent mutation suite, replacing placeholder mutants, Dual-QA judge calibration, golden catalog sync, PII gate, and complete NPM scripts reference.
+- **[Interactive Wilson Score Calculator (`tools/wilson-calculator.html`)](./tools/wilson-calculator.html)** — Zero-CDN browser tool to plan run counts and confidence gates with QA/PM stakeholders.
+- **[Changelog (`CHANGELOG.md`)](./CHANGELOG.md)** — Release history (`v0.1.0`).
