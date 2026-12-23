@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { scanFixtureDirectoriesForPii } from 'production-agent-testing-kit/pipeline';
+import { scanFixtureDirectoriesForPii } from 'production-agent-testing-kit/ci';
 
 export function runPiiCli(argv: string[], cwd = process.cwd()): number {
   const explicitDirs = argv.filter((a) => !a.startsWith('-'));

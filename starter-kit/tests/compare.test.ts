@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { expect, it, test } from "vitest";
 import assert from "node:assert/strict";
 import {
   aaNoiseFloor,
@@ -190,3 +190,23 @@ test("rerunning until green inflates false passes, and pooling prevents it", () 
   close(decision.riskIfJudgedSeparately, 1 - 0.95 ** 2, 1e-12);
   assert.throws(() => poolAttempts([]), /no attempts/);
 });
+
+  test("2. compare.releaseGate prevents 1-run bootstrap collapse and stats rejects invalid integer counts", () => {
+    const gate = releaseGate({ t1: [true] }, 0.95);
+    expect(gate.rate).toBe(1);
+    expect(gate.ci.low).toBeCloseTo(0.2065, 3);
+    expect(gate.passes).toBe(false);
+
+    expect(() => binomHalfCdf(1.5, 5)).toThrow(RangeError);
+    expect(() => binomHalfCdf(1, -2)).toThrow(RangeError);
+    expect(() => mcnemarExact(-1, 4)).toThrow(RangeError);
+    expect(() => mcnemarExact(2, 1.2)).toThrow(RangeError);
+  });
+
+  it('enforces compare.ts guards on empty tasks, empty runs, noise floor, and poolAttempts', () => {
+    expect(() => releaseGate({}, 0.8)).toThrow(/no tasks/);
+    expect(() => releaseGate({ t1: [] }, 0.8)).toThrow(/no runs/);
+    expect(() => comparePaired({ a: [true] }, { b: [true] })).toThrow(/same tasks/);
+    expect(() => aaNoiseFloor([0.9])).toThrow(RangeError);
+    expect(() => poolAttempts([])).toThrow(/no attempts/);
+  });

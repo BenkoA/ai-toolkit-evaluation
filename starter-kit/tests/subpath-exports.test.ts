@@ -2,111 +2,98 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as rootPkg from 'production-agent-testing-kit';
-import * as adaptersPkg from 'production-agent-testing-kit/adapters';
-import * as assertionsPkg from 'production-agent-testing-kit/assertions';
-import * as comparePkg from 'production-agent-testing-kit/compare';
-import * as faultsPkg from 'production-agent-testing-kit/faults';
-import * as guardrailsPkg from 'production-agent-testing-kit/guardrails';
-import * as harnessPkg from 'production-agent-testing-kit/harness';
-import * as judgePkg from 'production-agent-testing-kit/judge';
-import * as pipelinePkg from 'production-agent-testing-kit/pipeline';
-import * as reportPkg from 'production-agent-testing-kit/report';
 import * as schemasPkg from 'production-agent-testing-kit/schemas';
+import * as faultsPkg from 'production-agent-testing-kit/faults';
 import * as statsPkg from 'production-agent-testing-kit/stats';
-import * as ragPkg from 'production-agent-testing-kit/rag';
-import * as wrappersPkg from 'production-agent-testing-kit/wrappers';
-import * as simulatorPkg from 'production-agent-testing-kit/simulator';
-import * as prDiffPkg from 'production-agent-testing-kit/pr-diff';
-import * as cliPkg from 'production-agent-testing-kit/cli';
-import * as refAgentPkg from 'production-agent-testing-kit/reference-agent';
+import * as gradingPkg from 'production-agent-testing-kit/grading';
+import * as integrationsPkg from 'production-agent-testing-kit/integrations';
+import * as ciPkg from 'production-agent-testing-kit/ci';
 
-describe('Package Subpath Exports & v1->v2 Parity', () => {
-  it('resolves all 18 advertised package.json entrypoints with recommended v2 exports', () => {
+describe('Package Subpath Exports', () => {
+  it('resolves all 7 advertised package.json entrypoints with expected exports', () => {
+    // Curated root essentials
+    expect(typeof rootPkg.TraceRecorder).toBe('function');
     expect(typeof rootPkg.evaluateTraceAssertions).toBe('function');
+    expect(typeof rootPkg.evaluateTestCase).toBe('function');
+    expect(typeof rootPkg.validateTrace).toBe('function');
     expect(typeof rootPkg.FaultInjector).toBe('function');
+    expect(typeof rootPkg.withFaults).toBe('function');
+    expect(typeof rootPkg.wilson).toBe('function');
+    expect(typeof rootPkg.evaluateSequential).toBe('function');
+    expect(typeof rootPkg.releaseGate).toBe('function');
+    expect(typeof rootPkg.comparePaired).toBe('function');
+    expect(typeof rootPkg.RunBudget.start).toBe('function');
+    expect(typeof rootPkg.redactTrace).toBe('function');
+    expect(typeof rootPkg.scanForPii).toBe('function');
+    expect(typeof rootPkg.draftCaseFromTrace).toBe('function');
+    // Root is curated (not a blanket re-export of every internal module)
+    expect('CachedRubricJudge' in rootPkg).toBe(false);
+    expect('renderReportHtml' in rootPkg).toBe(false);
+    expect('fromOtelTrace' in rootPkg).toBe(false);
 
-    expect(typeof assertionsPkg.evaluateTraceAssertions).toBe('function');
-    expect(typeof assertionsPkg.assertNoSilentEmptySuccess).toBe('function');
-
-    expect(typeof statsPkg.wilson).toBe('function');
-    expect(typeof statsPkg.evaluateSequential).toBe('function');
-    expect(typeof statsPkg.wilsonScoreInterval).toBe('function');
-
-    expect(typeof faultsPkg.FaultInjector).toBe('function');
-    expect(typeof faultsPkg.withFaults).toBe('function');
-    expect(typeof faultsPkg.FakeRecordStore).toBe('function');
-    expect(typeof faultsPkg.createTimeoutAfterWriteStub).toBe('function');
-
-    expect(typeof pipelinePkg.redactTrace).toBe('function');
-    expect(typeof pipelinePkg.scanForPii).toBe('function');
-    expect(typeof pipelinePkg.draftCaseFromTrace).toBe('function');
-    expect(typeof pipelinePkg.captureAgentFailure).toBe('function');
-    expect(typeof pipelinePkg.scrubSecrets).toBe('function');
-
+    // ./schemas
     expect(typeof schemasPkg.validateTrace).toBe('function');
     expect(typeof schemasPkg.validateTestCase).toBe('function');
     expect(schemasPkg.SCHEMA_VERSION).toBe(1);
+    expect(Array.isArray(schemasPkg.CSV_COLUMNS)).toBe(true);
 
-    expect(typeof harnessPkg.TraceRecorder).toBe('function');
-    expect(typeof harnessPkg.evaluateTraceAssertions).toBe('function');
+    // ./faults
+    expect(typeof faultsPkg.FaultInjector).toBe('function');
+    expect(typeof faultsPkg.withFaults).toBe('function');
+    expect(typeof faultsPkg.FakeRecordStore).toBe('function');
+    expect(typeof faultsPkg.SideEffectLedger).toBe('function');
+    expect(typeof faultsPkg.withHarnessIdempotency).toBe('function');
+    expect(typeof faultsPkg.checkStateExpectation).toBe('function');
+    expect(typeof faultsPkg.faultContract).toBe('function');
 
-    expect(typeof guardrailsPkg.RunBudget.start).toBe('function');
-    expect(typeof guardrailsPkg.InMemorySpendLedger).toBe('function');
+    // ./stats
+    expect(typeof statsPkg.wilson).toBe('function');
+    expect(typeof statsPkg.evaluateSequential).toBe('function');
+    expect(typeof statsPkg.evaluateMultiRun).toBe('function');
+    expect(typeof statsPkg.releaseGate).toBe('function');
+    expect(typeof statsPkg.comparePaired).toBe('function');
+    expect(typeof statsPkg.mcnemarExact).toBe('function');
+    expect(typeof statsPkg.triage).toBe('function');
 
-    expect(typeof comparePkg.releaseGate).toBe('function');
-    expect(typeof comparePkg.comparePaired).toBe('function');
+    // ./grading
+    expect(typeof gradingPkg.TraceRecorder).toBe('function');
+    expect(typeof gradingPkg.evaluateTraceAssertions).toBe('function');
+    expect(typeof gradingPkg.CachedRubricJudge).toBe('function');
+    expect(typeof gradingPkg.LlmCassette).toBe('function');
+    expect(typeof gradingPkg.calibrateJudge).toBe('function');
+    expect(typeof gradingPkg.checkJudgeVerbosityBias).toBe('function');
+    expect(typeof gradingPkg.evaluateTiered).toBe('function');
+    expect(typeof gradingPkg.evaluateRagAssertions).toBe('function');
+    expect(typeof gradingPkg.runMutationSuite).toBe('function');
+    expect(typeof gradingPkg.evaluateStratifiedMutationSuite).toBe('function');
+    expect(typeof gradingPkg.detectLanguage).toBe('function');
 
-    expect(typeof adaptersPkg.agentTraceToTrace).toBe('function');
-    expect(typeof adaptersPkg.traceToAgentTrace).toBe('function');
+    // ./integrations
+    expect(typeof integrationsPkg.fromOtelTrace).toBe('function');
+    expect(typeof integrationsPkg.fromLangfuseTrace).toBe('function');
+    expect(typeof integrationsPkg.fromLangSmithRun).toBe('function');
+    expect(typeof integrationsPkg.instrumentVercelAiTools).toBe('function');
+    expect(typeof integrationsPkg.wrapMcpClient).toBe('function');
+    expect(typeof integrationsPkg.createAgentSdkHooks).toBe('function');
+    expect(typeof integrationsPkg.runSimulatedDialogue).toBe('function');
+    expect(typeof integrationsPkg.createClarificationPersona).toBe('function');
+    expect(typeof integrationsPkg.AgentRecordingStore).toBe('function');
 
-    expect(typeof reportPkg.buildSuiteReport).toBe('function');
-    expect(typeof reportPkg.renderReportJson).toBe('function');
-    expect(typeof reportPkg.renderJUnitXml).toBe('function');
-    expect(typeof reportPkg.renderReportHtml).toBe('function');
-    expect(typeof reportPkg.renderMarkdownSummary).toBe('function');
-
-    expect(typeof judgePkg.CachedRubricJudge).toBe('function');
-    expect(typeof judgePkg.LlmCassette).toBe('function');
-    expect(typeof judgePkg.calibrateJudge).toBe('function');
-
-    expect(typeof ragPkg.evaluateRagAssertions).toBe('function');
-    expect(typeof ragPkg.evaluateCitationsGrounded).toBe('function');
-    expect(typeof assertionsPkg.evaluateRagAssertions).toBe('function');
-
-    expect(typeof wrappersPkg.instrumentVercelAiTools).toBe('function');
-    expect(typeof wrappersPkg.wrapMcpClient).toBe('function');
-    expect(typeof wrappersPkg.createAgentSdkHooks).toBe('function');
-
-    expect(typeof simulatorPkg.runSimulatedDialogue).toBe('function');
-    expect(typeof simulatorPkg.createClarificationPersona).toBe('function');
-
-    expect(typeof prDiffPkg.compareReports).toBe('function');
-    expect(typeof prDiffPkg.renderPrDiffCommentMarkdown).toBe('function');
-
-    expect(typeof cliPkg.runCli).toBe('function');
-    expect(typeof refAgentPkg.createReferenceSupportAgent).toBe('function');
-    expect(typeof cliPkg.CLI_VERSION).toBe('string');
-  });
-
-  it('keeps wilsonScoreInterval (v1) numerically aligned with wilson (v2) and preserves v1 error contracts', () => {
-    const z95 = 1.959963984540054;
-    for (const [k, n] of [
-      [0, 5],
-      [1, 1],
-      [4, 5],
-      [25, 25],
-    ] as const) {
-      const v1 = statsPkg.wilsonScoreInterval(k, n, 0.95);
-      const v2 = statsPkg.wilson(k, n, z95);
-      expect(v1.passRate).toBe(v2.rate);
-      expect(v1.lowerBound).toBe(v2.low);
-      expect(v1.upperBound).toBe(v2.high);
-    }
-
-    expect(() => statsPkg.wilsonScoreInterval(0, 0)).toThrow('Total runs must be greater than 0.');
-    expect(() => statsPkg.wilsonScoreInterval(6, 5)).toThrow(
-      'Successes must be between 0 and total.',
-    );
+    // ./ci
+    expect(typeof ciPkg.buildSuiteReport).toBe('function');
+    expect(typeof ciPkg.renderReportJson).toBe('function');
+    expect(typeof ciPkg.renderJUnitXml).toBe('function');
+    expect(typeof ciPkg.renderReportHtml).toBe('function');
+    expect(typeof ciPkg.renderMarkdownSummary).toBe('function');
+    expect(typeof ciPkg.compareReports).toBe('function');
+    expect(typeof ciPkg.renderPrDiffCommentMarkdown).toBe('function');
+    expect(typeof ciPkg.loadResultsHistory).toBe('function');
+    expect(typeof ciPkg.RunBudget.start).toBe('function');
+    expect(typeof ciPkg.InMemorySpendLedger).toBe('function');
+    expect(typeof ciPkg.redactTrace).toBe('function');
+    expect(typeof ciPkg.scanFixtureDirectoriesForPii).toBe('function');
+    expect(typeof ciPkg.loadCuratedCases).toBe('function');
+    expect(typeof ciPkg.renderQaLabellingHtml).toBe('function');
   });
 
   it('supports FaultInjector class wrapper identically to withFaults', async () => {
@@ -129,34 +116,50 @@ describe('Package Subpath Exports & v1->v2 Parity', () => {
     const pkgPath = resolve(import.meta.dirname, '../package.json');
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
       exports: Record<string, Record<string, string>>;
+      bin?: Record<string, string>;
     };
     const expectedSubpaths = [
       '.',
-      './assertions',
-      './stats',
-      './faults',
-      './pipeline',
       './schemas',
-      './harness',
-      './guardrails',
-      './compare',
-      './adapters',
-      './report',
-      './judge',
-      './rag',
-      './wrappers',
-      './simulator',
-      './pr-diff',
-      './cli',
-      './reference-agent',
+      './faults',
+      './stats',
+      './grading',
+      './integrations',
+      './ci',
     ];
     expect(Object.keys(pkg.exports)).toEqual(expectedSubpaths);
+    expect(pkg.bin?.['agent-eval']).toBe('./dist/cli.js');
+    expect(existsSync(resolve(import.meta.dirname, '../dist/cli.js'))).toBe(true);
 
     for (const [subpath, targets] of Object.entries(pkg.exports)) {
-      for (const [condition, relPath] of Object.entries(targets)) {
-        const absPath = resolve(import.meta.dirname, '..', relPath);
-        expect(existsSync(absPath), `${subpath} (${condition}) -> ${relPath}`).toBe(true);
+      for (const [cond, relPath] of Object.entries(targets)) {
+        const abs = resolve(import.meta.dirname, '..', relPath);
+        expect(existsSync(abs), `missing ${subpath} (${cond}): ${relPath}`).toBe(true);
       }
     }
+  });
+});
+
+describe('Domain Subpath Exports — Reliability, Attribution, Bias & Importers', () => {
+  it('exposes all 4 capability areas cleanly across their domain subpaths', () => {
+    expect(typeof statsPkg.passToTheK).toBe('function');
+    expect(typeof statsPkg.suitePassToTheK).toBe('function');
+    expect(typeof statsPkg.pearsonCorrelation).toBe('function');
+    expect(typeof statsPkg.spearmanCorrelation).toBe('function');
+
+    expect(typeof ciPkg.attributeFailure).toBe('function');
+    expect(typeof ciPkg.summarizeFailureAttributions).toBe('function');
+    expect(typeof ciPkg.buildSuiteReport).toBe('function');
+    expect(typeof ciPkg.renderReportHtml).toBe('function');
+    expect(typeof ciPkg.renderMarkdownSummary).toBe('function');
+
+    expect(typeof gradingPkg.checkJudgeVerbosityBias).toBe('function');
+    expect(typeof gradingPkg.reformatOutputPreserveMeaning).toBe('function');
+    expect(typeof gradingPkg.checkJudgeFormatSensitivity).toBe('function');
+    expect(typeof gradingPkg.checkPairwisePositionBias).toBe('function');
+
+    expect(typeof integrationsPkg.fromOtelTrace).toBe('function');
+    expect(typeof integrationsPkg.fromLangfuseTrace).toBe('function');
+    expect(typeof integrationsPkg.fromLangSmithRun).toBe('function');
   });
 });

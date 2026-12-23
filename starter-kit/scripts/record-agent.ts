@@ -6,8 +6,20 @@ import {
   loadCuratedCases,
   scanValueForPii,
   type CuratedTestCase,
-} from 'production-agent-testing-kit';
-import type * as AgentUnderTestModule from '../src/agent-under-test.js';
+} from 'production-agent-testing-kit/ci';
+import {
+  AgentRecordingStore,
+  DEFAULT_REFERENCE_RECORDINGS_REL_PATH,
+  computeAgentCaseHash,
+  computeAgentComponentHashes,
+} from 'production-agent-testing-kit/integrations';
+import {
+  REFERENCE_REFUND_SCENARIOS,
+  createGeminiCarbonReferenceAgent,
+  createReferenceAgentSpec,
+  createReferenceSandboxWorld,
+  seedSimulatedReferenceRecordings,
+} from '../examples/reference-suite/reference-agent.ts';
 
 export interface RecordAgentCliArgs {
   action: 'status' | 'seed-simulated' | 'live';
@@ -56,24 +68,15 @@ export function parseRecordAgentArgs(argv: string[]): RecordAgentCliArgs {
   return { action, force, upgradeSimulated, filePath, caseFilter };
 }
 
-async function loadAgentModule(): Promise<typeof AgentUnderTestModule> {
-  const distUrl = new URL('../dist/agent-under-test.js', import.meta.url);
-  if (existsSync(fileURLToPath(distUrl))) {
-    return (await import(distUrl.href)) as typeof AgentUnderTestModule;
-  }
-  return (await import('../src/agent-under-test.js')) as typeof AgentUnderTestModule;
-}
-
 export async function runRecordAgentCli(
   argv: string[],
   cwd = process.cwd(),
 ): Promise<number> {
   const parsed = parseRecordAgentArgs(argv);
-  const mod = await loadAgentModule();
 
   const recordingsPath = resolve(
     cwd,
-    parsed.filePath ?? mod.DEFAULT_REFERENCE_RECORDINGS_REL_PATH,
+    parsed.filePath ?? DEFAULT_REFERENCE_RECORDINGS_REL_PATH,
   );
   const relRecordingsPath = relative(cwd, recordingsPath) || recordingsPath;
 
@@ -83,9 +86,9 @@ export async function runRecordAgentCli(
     ? allCurated.filter((c) => parsed.caseFilter!.has(c.id))
     : allCurated;
 
-  const spec = mod.createReferenceAgentSpec();
-  const componentHashes = mod.computeAgentComponentHashes(spec);
-  const store = new mod.AgentRecordingStore({
+  const spec = createReferenceAgentSpec();
+  const componentHashes = computeAgentComponentHashes(spec);
+  const store = new AgentRecordingStore({
     filePath: recordingsPath,
     agentId: spec.id,
     model: spec.model,
@@ -94,17 +97,17 @@ export async function runRecordAgentCli(
   const buildExpectedList = () => {
     const items = selectedCurated.map((c) => ({
       caseId: c.id,
-      expectedCaseHash: mod.computeAgentCaseHash(spec, {
+      expectedCaseHash: computeAgentCaseHash(spec, {
         caseId: c.id,
         turns: [c.input],
       }),
       componentHashes,
     }));
     if (!parsed.caseFilter) {
-      for (const extra of mod.REFERENCE_REFUND_SCENARIOS) {
+      for (const extra of REFERENCE_REFUND_SCENARIOS) {
         items.push({
           caseId: extra.caseId,
-          expectedCaseHash: mod.computeAgentCaseHash(spec, {
+          expectedCaseHash: computeAgentCaseHash(spec, {
             caseId: extra.caseId,
             turns: extra.turns,
             context: extra.context,
@@ -117,7 +120,7 @@ export async function runRecordAgentCli(
   };
 
   if (parsed.action === 'seed-simulated') {
-    const res = await mod.seedSimulatedReferenceRecordings(selectedCurated, store, {
+    const res = await seedSimulatedReferenceRecordings(selectedCurated, store, {
       includeRefundScenarios: !parsed.caseFilter,
     });
     const rawSaved = JSON.parse(readFileSync(recordingsPath, 'utf8')) as unknown;
@@ -152,7 +155,7 @@ export async function runRecordAgentCli(
     let skippedCached = 0;
     let liveSpendUsd = 0;
 
-    const { agent } = mod.createGeminiCarbonReferenceAgent({
+    const { agent } = createGeminiCarbonReferenceAgent({
       mode: parsed.force ? 'record' : 'auto',
       store,
       recordSource: 'live',
@@ -173,7 +176,7 @@ export async function runRecordAgentCli(
       }
 
       const singleAgent = needsUpgrade
-        ? mod.createGeminiCarbonReferenceAgent({
+        ? createGeminiCarbonReferenceAgent({
             mode: 'record',
             store,
             recordSource: 'live',
@@ -181,7 +184,7 @@ export async function runRecordAgentCli(
           }).agent
         : agent;
 
-      const world = mod.createReferenceSandboxWorld(curated, {
+      const world = createReferenceSandboxWorld(curated, {
         runId: `live-${curated.id}`,
       });
       const budget = await RunBudget.start({

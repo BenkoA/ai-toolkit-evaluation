@@ -1,21 +1,30 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { TraceRecorder } from 'production-agent-testing-kit/harness';
-import {
-  scanFixtureDirectoriesForPii,
-  scanFixtureFileForPii,
-  scanValueForPii,
-} from 'production-agent-testing-kit/pipeline';
+import { afterEach, describe, expect, it, test } from 'vitest';
+import { TraceRecorder } from '../src/harness.js';
 import {
   buildSuiteReport,
   renderJUnitXml,
   renderMarkdownSummary,
   renderReportHtml,
   renderReportJson,
-} from 'production-agent-testing-kit/report';
-import { wilson } from 'production-agent-testing-kit/stats';
+} from '../src/report.js';
+import {
+  RULESET,
+  assignSplit,
+  attributeFailure,
+  loadCuratedCases,
+  redactValue,
+  scanFixtureDirectoriesForPii,
+  scanFixtureFileForPii,
+  scanForPii,
+  scanValueForPii,
+} from '../src/pipeline.js';
+import * as schemasPkg from '../src/schemas.js';
+import type { TestCase, Trace } from '../src/schemas.js';
+import { mulberry32, wilson } from '../src/stats.js';
 import { runPiiCli } from '../scripts/check-pii.ts';
 import { generateEvalSuiteReport, parseReportCliArgs, runReportCli } from '../scripts/run-report.ts';
 
@@ -466,5 +475,326 @@ describe('PII Fixture & Cassette Gate (check:pii)', () => {
     // CLI returns non-zero exit code on leaky directory and 0 on clean file
     const failCode = runPiiCli([tmp], tmp);
     expect(failCode).toBe(1);
+  });
+});
+
+function makeBaseTrace(overrides: Partial<schemasPkg.Trace> = {}): schemasPkg.Trace {
+  return {
+    schemaVersion: schemasPkg.SCHEMA_VERSION,
+    traceId: 'tr_research_base',
+    runId: 'run_research_base',
+    environment: 'ci',
+    startedAt: '2026-12-01T10:00:00.000Z',
+    endedAt: '2026-12-01T10:00:01.000Z',
+    agent: {
+      gitSha: 'abc1234',
+      promptHash: 'ph_1',
+      toolsetHash: 'th_1',
+    },
+    redaction: {
+      applied: true,
+      ruleset: RULESET,
+    },
+    events: [
+      {
+        seq: 0,
+        at: '2026-12-01T10:00:00.000Z',
+        type: 'user_turn',
+        content: 'Please check refund eligibility for ORD-9001.',
+      },
+      {
+        seq: 1,
+        at: '2026-12-01T10:00:00.200Z',
+        type: 'model_turn',
+        requestedModel: 'gemini-2.5-pro',
+        returnedModel: 'gemini-2.5-pro',
+        finishReason: 'stop',
+        outputText: 'Checking your order status.',
+        requestedToolCallIds: [],
+        usage: { inputTokens: 120, outputTokens: 25 },
+        costUsd: 0.0005,
+        latencyMs: 200,
+      },
+    ],
+    outcome: {
+      status: 'completed',
+      finalText: 'Checking your order status.',
+    },
+    ...overrides,
+  };
+}
+const testCasesDir = fileURLToPath(new URL('../test_cases', import.meta.url));
+
+describe('Report Overfit, Attribution Surfacing, Validation & PII Invariants (src/report.ts)', () => {
+    it('detects dev-vs-heldout overfitting in buildSuiteReport and blocks when blockOnOverfit is true', () => {
+      const cases = [
+        ...Array.from({ length: 10 }, (_, i) => ({
+          id: `dev-case-${i + 1}`,
+          split: 'dev' as const,
+          outcomes: [true, true, true, true, true],
+        })),
+        ...Array.from({ length: 10 }, (_, i) => ({
+          id: `heldout-case-${i + 1}`,
+          split: 'heldout' as const,
+          outcomes: [false, false, false, false, false],
+        })),
+      ];
+
+      const overfitReport = buildSuiteReport({
+        target: 0.1,
+        blockOnOverfit: true,
+        cases,
+      });
+
+      expect(overfitReport.splitSummary?.overfitDetected).toBe(true);
+      expect(overfitReport.gate.verdict).toBe('BLOCK');
+      expect(overfitReport.gate.reasons.some((r) => r.includes('overfitting detected'))).toBe(true);
+      expect(['dev', 'heldout']).toContain(assignSplit('golden-tc-001'));
+    });
+
+  it('surfaces passPowerK and failureAttributionSummary in buildSuiteReport, renderReportHtml, and renderMarkdownSummary', () => {
+    const emptyRagTrace = makeBaseTrace({
+      events: [
+        ...makeBaseTrace().events,
+        {
+          seq: 2,
+          at: '2026-12-01T10:00:00.250Z',
+          type: 'tool_call',
+          callId: 'c1',
+          tool: 'vector_search',
+          sideEffect: 'read',
+          args: { q: 'refund window' },
+          attempt: 1,
+          status: 'empty',
+          result: [],
+          durationMs: 15,
+        },
+      ],
+    });
+
+    const report = buildSuiteReport({
+      suiteName: 'Research Additions Suite',
+      mode: 'pr',
+      passKHorizon: 3,
+      cases: [
+        {
+          id: 'case-reliable',
+          title: 'Reliable refund check',
+          priority: 'blocker',
+          runs: [
+            { passed: true, trace: makeBaseTrace() },
+            { passed: true, trace: makeBaseTrace() },
+            { passed: true, trace: makeBaseTrace() },
+          ],
+        },
+        {
+          id: 'case-flaky-rag',
+          title: 'RAG empty fallback',
+          priority: 'blocker',
+          runs: [
+            { passed: true, trace: makeBaseTrace() },
+            { passed: false, trace: emptyRagTrace, error: 'Missing policy citation' },
+            { passed: false, trace: emptyRagTrace, error: 'Missing policy citation' },
+          ],
+        },
+      ],
+    });
+
+    expect(report.cases[0]?.passPowerK.unbiased).toBe(1);
+    expect(report.cases[1]?.passPowerK.unbiased).toBe(0);
+    expect(report.cases[1]?.primaryFailureLayer).toBe('retrieval_context');
+    expect(report.totals.passPowerK.k).toBe(3);
+    expect(report.totals.passPowerK.unbiasedMean).toBeCloseTo(0.5, 10);
+    expect(report.failureAttributionSummary.totalAttributedFailures).toBe(2);
+    expect(report.failureAttributionSummary.dominantLayer).toBe('retrieval_context');
+
+    const html = renderReportHtml(report);
+    expect(html).toContain('pass^3');
+    expect(html).toContain('Root-Cause Failure Attribution (Actionability Breakdown)');
+    expect(html).toContain('retrieval_context');
+    expect(html).toContain('case-flaky-rag');
+
+    const md = renderMarkdownSummary(report);
+    expect(md).toContain('- **pass^3 Reliability:** `50.0%`');
+    expect(md).toContain('- **Failure Attribution:** `retrieval_context`: 2');
+  });
+
+  test("7. scanForPii passes across all fixtures in starter-kit/test_cases", () => {
+    const walkFiles = (dir: string): string[] =>
+      readdirSync(dir).flatMap((entry) => {
+        const full = join(dir, entry);
+        return statSync(full).isDirectory() ? walkFiles(full) : [full];
+      });
+
+    const files = walkFiles(testCasesDir);
+    expect(files.length).toBeGreaterThanOrEqual(5);
+    for (const file of files) {
+      if (file.endsWith(".trace.json")) {
+        const trace = JSON.parse(readFileSync(file, "utf8")) as Trace;
+        expect(scanForPii(trace)).toEqual([]);
+      } else if (file.endsWith(".testcase.json")) {
+        const tc = JSON.parse(readFileSync(file, "utf8")) as TestCase;
+        const syntheticTrace: Trace = {
+          schemaVersion: 1,
+          traceId: tc.id,
+          runId: "pii-scan",
+          environment: "ci",
+          startedAt: "2026-01-01T00:00:00.000Z",
+          endedAt: "2026-01-01T00:00:01.000Z",
+          agent: { gitSha: "scan", promptHash: "scan", toolsetHash: "scan" },
+          redaction: { applied: true, ruleset: "pii-v1" },
+          events: tc.turns.map((u, seq) => ({
+            seq,
+            at: "2026-01-01T00:00:00.000Z",
+            type: "user_turn" as const,
+            content: u.content,
+          })),
+          outcome: { status: "completed", finalText: JSON.stringify(tc.environment.toolStubs ?? []) },
+        };
+        expect(scanForPii(syntheticTrace)).toEqual([]);
+      } else if (file.endsWith(".frozen.json")) {
+        const frozen = JSON.parse(readFileSync(file, "utf8")) as unknown;
+        expect(scanValueForPii(frozen)).toEqual([]);
+      } else if (file.endsWith(".json")) {
+        const trace = JSON.parse(readFileSync(file, "utf8")) as Trace;
+        expect(scanForPii(trace)).toEqual([]);
+      } else if (file.endsWith(".md") || file.endsWith(".csv")) {
+        for (const c of loadCuratedCases(file)) {
+          expect(scanValueForPii(c)).toEqual([]);
+        }
+      }
+    }
+  });
+
+  it('enforces buildSuiteReport validation errors', () => {
+    expect(() => buildSuiteReport({ cases: [] })).toThrow(/at least one case/);
+    expect(() =>
+      buildSuiteReport({
+        cases: [
+          { id: 'dup', title: 'A', runs: [{ passed: true }] },
+          { id: 'dup', title: 'B', runs: [{ passed: true }] },
+        ],
+      }),
+    ).toThrow(/Duplicate case id/);
+    expect(() =>
+      buildSuiteReport({ cases: [{ id: 'empty-runs', title: 'E', runs: [] }] }),
+    ).toThrow(/at least one run/);
+    expect(() =>
+      buildSuiteReport({ cases: [{ id: 'a', title: 'A', runs: [{ passed: true }] }], target: 1.5 }),
+    ).toThrow(RangeError);
+    expect(() =>
+      buildSuiteReport({ cases: [{ id: 'a', title: 'A', runs: [{ passed: true }] }], passKHorizon: 0 }),
+    ).toThrow(RangeError);
+  });
+
+  it('ensures redactValue eliminates PII across 50 deterministic seeded nested payloads', () => {
+    const rng = mulberry32(20261222);
+    for (let i = 0; i < 50; i++) {
+      const n = Math.floor(rng() * 9000) + 1000;
+      const payload = {
+        id: `case-${i}`,
+        user: {
+          email: `customer.${n}@example-corp.org`,
+          note: `Call me at +1-415-555-${n}`,
+        },
+        auth: {
+          authorization: `Bearer tok_${n}abcdef1234567890`,
+          apiKey: `sk-${n}abcdef1234567890abcdef`,
+        },
+        nested: [{ text: `Backup email: alt_${n}@test.io`, count: i }],
+      };
+      const redacted = redactValue(payload);
+      expect(scanValueForPii(redacted)).toEqual([]);
+    }
+  });
+
+  it('blocks simulated and mixed runs when requireRealEvidence is true, and ships real runs', () => {
+    const simReport = buildSuiteReport({
+      requireRealEvidence: true,
+      target: 0.2,
+      cases: [{ id: 'c1', runs: [{ passed: true, simulated: true }] }],
+    });
+    expect(simReport.evidenceMode).toBe('simulated');
+    expect(simReport.gate.verdict).toBe('BLOCK');
+    expect(simReport.gate.reasons.join('\n')).toMatch(/requireRealEvidence/);
+
+    const mixedReport = buildSuiteReport({
+      requireRealEvidence: true,
+      target: 0.2,
+      cases: [{ id: 'c1', runs: [{ passed: true, simulated: false }, { passed: true, simulated: true }] }],
+    });
+    expect(mixedReport.evidenceMode).toBe('mixed');
+    expect(mixedReport.gate.verdict).toBe('BLOCK');
+
+    const realReport = buildSuiteReport({
+      requireRealEvidence: true,
+      target: 0.2,
+      cases: [{ id: 'c1', runs: [{ passed: true, simulated: false }] }],
+    });
+    expect(realReport.evidenceMode).toBe('real');
+    expect(realReport.gate.verdict).toBe('SHIP');
+  });
+
+  it('renders standalone trend-dashboard.html with inline SVG sparkline, flaky leaderboard, stability badges, and XSS escaping', async () => {
+    const ciEntry = await import('../src/entries/ci.js');
+    const hashes = { modelHash: 'm1', promptHash: 'p1', toolsetHash: 't1' };
+    let history = ciEntry.createEmptyResultsHistory('2026-06-01T00:00:00.000Z');
+
+    const runTimestamps = [
+      '2026-06-01T00:00:00.000Z',
+      '2026-06-02T00:00:00.000Z',
+      '2026-06-03T00:00:00.000Z',
+      '2026-06-04T00:00:00.000Z',
+    ];
+    for (let i = 0; i < runTimestamps.length; i++) {
+      history = ciEntry.appendSuiteToHistory(history, {
+        runAt: runTimestamps[i],
+        mode: 'nightly',
+        simulated: false,
+        hashes,
+        cases: [
+          { caseId: 'case-stable-pass', passes: 3, runs: 3 },
+          { caseId: 'case-stable-fail', passes: 0, runs: 3 },
+          { caseId: 'case-flaky-<script>', passes: i % 2 === 0 ? 3 : 0, runs: 3 },
+          ...(i === 3 ? [{ caseId: 'case-new', passes: 3, runs: 3 }] : []),
+        ],
+      });
+    }
+
+    const latestReport = buildSuiteReport({
+      suiteName: 'Trend Suite <v1>',
+      target: 0.5,
+      cases: [
+        { id: 'case-stable-pass', runs: [{ passed: true, durationMs: 120, costUsd: 0.0012 }] },
+        { id: 'case-stable-fail', runs: [{ passed: false, durationMs: 340, costUsd: 0.0034 }] },
+        { id: 'case-flaky-<script>', runs: [{ passed: false, durationMs: 210, costUsd: 0.0021 }] },
+        { id: 'case-new', runs: [{ passed: true, durationMs: 95, costUsd: 0.0009 }] },
+      ],
+    });
+
+    const html = ciEntry.renderHistoryDashboardHtml(history, latestReport);
+    expect(html).toContain('<!DOCTYPE html>');
+    expect(html).toContain('<svg viewBox="0 0 640 200"');
+    expect(html).toContain('<polygon points=');
+    expect(html).toContain('<polyline points=');
+    expect(html).toContain('Flaky-Case Leaderboard');
+    expect(html).toContain('stable_pass');
+    expect(html).toContain('stable_fail');
+    expect(html).toContain('flaky');
+    expect(html).toContain('new');
+    expect(html).toContain('120 ms');
+    expect(html).toContain('$0.0012');
+    // Zero external CDN dependencies & HTML escaping
+    expect(html).not.toMatch(/https?:\/\/cdn/i);
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).toContain('Trend Suite &lt;v1&gt;');
+
+    // Empty history renders cleanly without latestReport
+    const emptyHtml = ciEntry.renderHistoryDashboardHtml(
+      ciEntry.createEmptyResultsHistory('2026-06-01T00:00:00.000Z'),
+    );
+    expect(emptyHtml).toContain('No historical runs recorded yet');
+    expect(emptyHtml).toContain('No flaky cases detected');
   });
 });

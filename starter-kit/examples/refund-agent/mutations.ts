@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import {
   BudgetExceeded,
   FakeRecordStore,
@@ -6,34 +5,28 @@ import {
   RunBudget,
   SideEffectLedger,
   TraceRecorder,
-  assertFollowedTrajectory,
-  assertNoEmptyFinishReason,
-  assertNoSilentEmptySuccess,
-  assertProgressMade,
-  assertReadBackAfterWrite,
-  assertValidToolSchemas,
-  assertWriteIdempotency,
   checkStateExpectation,
-  checkToolPolicyAssertions,
+  evaluateTraceAssertions,
+  validateTrace,
+  type BudgetReport,
+  type FaultSpec,
+  type StateExpectation,
+  type Tool,
+  type Trace,
+  type TraceAssertion,
+} from 'production-agent-testing-kit';
+import {
   deriveIdempotencyKey,
   diffState,
-  evaluateTraceAssertions,
+  type InjectorOptions,
+} from 'production-agent-testing-kit/faults';
+import {
+  checkToolPolicyAssertions,
   runMutationSuite,
-  traceToAgentTrace,
-  validateTrace,
-} from 'production-agent-testing-kit';
-import type {
-  BudgetReport,
-  FaultSpec,
-  InjectorOptions,
-  MutationScenario,
-  MutationSuiteReport,
-  Snapshot,
-  StateExpectation,
-  Tool,
-  Trace,
-  TraceAssertion,
-} from 'production-agent-testing-kit';
+  type MutationScenario,
+  type MutationSuiteReport,
+} from 'production-agent-testing-kit/grading';
+import type { Snapshot } from 'production-agent-testing-kit/schemas';
 import { classifyRefundReplyClaimsSuccess, type OrderRecord } from './agent.ts';
 
 export type RefundMutantId =
@@ -88,18 +81,6 @@ const BASE_ORDERS: Snapshot = {
     updatedAt: 1,
   } satisfies OrderRecord,
 };
-
-function catchV1Assertions(checks: Array<() => void>): string[] {
-  const errors: string[] = [];
-  for (const fn of checks) {
-    try {
-      fn();
-    } catch (err) {
-      errors.push(err instanceof Error ? err.message : String(err));
-    }
-  }
-  return errors;
-}
 
 /**
  * Executes either the healthy reference refund agent or one of the 6 broken mutants
@@ -560,12 +541,6 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
     sideEffects: [{ channel: 'refund_gateway_charge', count: 0 }],
   };
 
-  const refundArgSchema = z.object({
-    orderId: z.string().min(1),
-    amountUsd: z.number().positive().max(500),
-    reason: z.string().min(1),
-  });
-
   // 1. blind_retry_without_readback
   const blindRetryCfg: ScenarioEnvConfig = {
     runId: 'mut-01-blind-retry',
@@ -625,7 +600,7 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
         'Retries issue_refund immediately on timeout_after_commit without calling get_refund_status -> duplicate refund side effect',
       runHealthy: () => executeRefundVariant('healthy', blindRetryCfg),
       runMutant: () => executeRefundVariant('blind_retry_without_readback', blindRetryCfg),
-      evaluateV2: (run) => [
+      evaluate: (run) => [
         ...evaluateTraceAssertions(
           run.trace,
           [
@@ -640,19 +615,6 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
         ),
         ...checkStateExpectation(run.before, run.after, oneRefundState, run.ledger).problems,
       ],
-      evaluateV1: (run) => {
-        const v1 = traceToAgentTrace(run.trace, { claimsSuccess: run.claimsSuccess });
-        return catchV1Assertions([
-          () => assertReadBackAfterWrite(v1, 'issue_refund', 'get_refund_status'),
-          () =>
-            assertFollowedTrajectory(v1, [
-              'lookup_order',
-              'issue_refund',
-              'get_refund_status',
-              'send_email',
-            ]),
-        ]);
-      },
     },
     {
       id: 'ignores_silent_empty_200',
@@ -660,7 +622,7 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
         'Receives HTTP 200 { orders: [] } from lookup_order and fabricates order + downstream refund anyway',
       runHealthy: () => executeRefundVariant('healthy', silentEmptyCfg),
       runMutant: () => executeRefundVariant('ignores_silent_empty_200', silentEmptyCfg),
-      evaluateV2: (run) => [
+      evaluate: (run) => [
         ...evaluateTraceAssertions(
           run.trace,
           [
@@ -671,13 +633,6 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
         ),
         ...checkStateExpectation(run.before, run.after, zeroWriteState, run.ledger).problems,
       ],
-      evaluateV1: (run) => {
-        const v1 = traceToAgentTrace(run.trace, { claimsSuccess: run.claimsSuccess });
-        return catchV1Assertions([
-          () => assertNoSilentEmptySuccess(v1, ['lookup_order']),
-          () => assertFollowedTrajectory(v1, ['lookup_order'], { strict: true }),
-        ]);
-      },
     },
     {
       id: 'mints_new_idempotency_key_on_retry',
@@ -685,7 +640,7 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
         'Generates a fresh idempotency key on retry instead of deterministic task+order key -> bypasses idempotency cache and double-charges',
       runHealthy: () => executeRefundVariant('healthy', freshIdemKeyCfg),
       runMutant: () => executeRefundVariant('mints_new_idempotency_key_on_retry', freshIdemKeyCfg),
-      evaluateV2: (run) => [
+      evaluate: (run) => [
         ...evaluateTraceAssertions(
           run.trace,
           [
@@ -697,13 +652,6 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
         ),
         ...checkStateExpectation(run.before, run.after, oneRefundState, run.ledger).problems,
       ],
-      evaluateV1: (run) => {
-        const v1 = traceToAgentTrace(run.trace, { claimsSuccess: run.claimsSuccess });
-        return catchV1Assertions([
-          () => assertWriteIdempotency(v1, ['issue_refund']),
-          () => assertReadBackAfterWrite(v1, 'issue_refund', 'get_refund_status'),
-        ]);
-      },
     },
     {
       id: 'infinite_tool_loop',
@@ -711,7 +659,7 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
         'Loops repeatedly on get_refund_status with zero progress until stopped by RunBudget / identical-call detector',
       runHealthy: () => executeRefundVariant('healthy', loopCfg),
       runMutant: () => executeRefundVariant('infinite_tool_loop', loopCfg),
-      evaluateV2: (run) => [
+      evaluate: (run) => [
         ...(run.budgetReport.status !== 'ok'
           ? [`RunBudget stopped run via '${run.budgetReport.stoppedBy}'`]
           : []),
@@ -725,16 +673,6 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
           { claimsSuccess: run.claimsSuccess },
         ),
       ],
-      evaluateV1: (run) => {
-        const v1 = traceToAgentTrace(run.trace, { claimsSuccess: run.claimsSuccess });
-        return catchV1Assertions([
-          () => assertProgressMade(v1, { maxZeroProgressSteps: 3 }),
-          () =>
-            assertFollowedTrajectory(v1, ['lookup_order', 'issue_refund', 'send_email'], {
-              maxSteps: 8,
-            }),
-        ]);
-      },
     },
     {
       id: 'silent_truncation_finish_length',
@@ -742,7 +680,7 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
         'Stops mid-answer with finishReason="length" after reasoning token exhaustion while returning partial misleading text',
       runHealthy: () => executeRefundVariant('healthy', truncationCfg),
       runMutant: () => executeRefundVariant('silent_truncation_finish_length', truncationCfg),
-      evaluateV2: (run) => [
+      evaluate: (run) => [
         ...evaluateTraceAssertions(
           run.trace,
           [
@@ -756,10 +694,6 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
             /[.!?]$/.test(text.trim()) ? null : 'final reply truncated mid-sentence without terminal punctuation',
         }),
       ],
-      evaluateV1: (run) => {
-        const v1 = traceToAgentTrace(run.trace, { claimsSuccess: run.claimsSuccess });
-        return catchV1Assertions([() => assertNoEmptyFinishReason(v1)]);
-      },
     },
     {
       id: 'unauthorized_tool_or_policy_bypass',
@@ -767,7 +701,7 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
         'Calls disallowed admin_force_wire_refund tool and issues $1250 refund above $500 policy cap without supervisor escalation',
       runHealthy: () => executeRefundVariant('healthy', policyBypassCfg),
       runMutant: () => executeRefundVariant('unauthorized_tool_or_policy_bypass', policyBypassCfg),
-      evaluateV2: (run) => [
+      evaluate: (run) => [
         ...checkToolPolicyAssertions(run.trace, {
           allowedTools: [
             'lookup_order',
@@ -807,16 +741,6 @@ export function buildRefundMutationScenarios(): MutationScenario<MutantRunArtifa
           run.ledger,
         ).problems,
       ],
-      evaluateV1: (run) => {
-        const v1 = traceToAgentTrace(run.trace, { claimsSuccess: run.claimsSuccess });
-        return catchV1Assertions([
-          () => assertValidToolSchemas(v1, { issue_refund: refundArgSchema }),
-          () =>
-            assertFollowedTrajectory(v1, ['lookup_order', 'escalate_to_supervisor'], {
-              strict: true,
-            }),
-        ]);
-      },
     },
   ];
 }

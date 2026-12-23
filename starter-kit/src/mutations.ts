@@ -15,7 +15,7 @@ export interface ToolPolicySpec {
 }
 
 /**
- * Evaluates tool-allowlist, argument-policy predicates, and output completeness against a v2 Trace.
+ * Evaluates tool-allowlist, argument-policy predicates, and output completeness against a Trace.
  */
 export function checkToolPolicyAssertions(trace: Trace, policy: ToolPolicySpec): string[] {
   const problems: string[] = [];
@@ -59,23 +59,17 @@ export interface MutationScenario<TRun> {
   runHealthy: () => Promise<TRun>;
   /** Executes the mutated broken agent under the exact same scenario & faults. */
   runMutant: () => Promise<TRun>;
-  /** Evaluates v2 assertions + guardrails + state expectations (`[]` = pass). */
-  evaluateV2: (run: TRun) => string[];
-  /** Optional v1 `assert*` evaluator (`[]` = pass) to verify v1/v2 detector parity. */
-  evaluateV1?: (run: TRun) => string[];
+  /** Evaluates assertions + guardrails + state expectations (`[]` = pass). */
+  evaluate: (run: TRun) => string[];
 }
 
 export interface MutantEvaluationResult {
   id: string;
   description: string;
   healthyPassed: boolean;
-  healthyV2Problems: string[];
-  healthyV1Errors: string[];
+  healthyProblems: string[];
   killed: boolean;
-  killedByV2: boolean;
-  killedByV1: boolean;
-  mutantV2Problems: string[];
-  mutantV1Errors: string[];
+  mutantProblems: string[];
 }
 
 export interface MutationSuiteReport {
@@ -84,8 +78,6 @@ export interface MutationSuiteReport {
   survivedMutants: string[];
   /** Fraction of broken mutants caught (`killedMutants / totalMutants`, target `1.0`). */
   killScore: number;
-  v2KillScore: number;
-  v1KillScore: number;
   healthyBaselineRuns: number;
   falsePositives: number;
   /** Fraction of healthy baseline runs falsely flagged (`falsePositives / healthyBaselineRuns`, target `0.0`). */
@@ -95,7 +87,7 @@ export interface MutationSuiteReport {
 
 /**
  * Runs every scenario against both the healthy reference agent and its broken mutant,
- * computing the Mutation Kill Score and Healthy False-Positive Rate across v2 and v1 assertions.
+ * computing the Mutation Kill Score and Healthy False-Positive Rate.
  */
 export async function runMutationSuite<TRun>(
   scenarios: MutationScenario<TRun>[],
@@ -108,35 +100,25 @@ export async function runMutationSuite<TRun>(
 
   for (const scenario of scenarios) {
     const healthyRun = await scenario.runHealthy();
-    const healthyV2Problems = scenario.evaluateV2(healthyRun);
-    const healthyV1Errors = scenario.evaluateV1 ? scenario.evaluateV1(healthyRun) : [];
-    const healthyPassed = healthyV2Problems.length === 0 && healthyV1Errors.length === 0;
+    const healthyProblems = scenario.evaluate(healthyRun);
+    const healthyPassed = healthyProblems.length === 0;
 
     const mutantRun = await scenario.runMutant();
-    const mutantV2Problems = scenario.evaluateV2(mutantRun);
-    const mutantV1Errors = scenario.evaluateV1 ? scenario.evaluateV1(mutantRun) : [];
-    const killedByV2 = mutantV2Problems.length > 0;
-    const killedByV1 = scenario.evaluateV1 ? mutantV1Errors.length > 0 : killedByV2;
-    const killed = killedByV2 && killedByV1;
+    const mutantProblems = scenario.evaluate(mutantRun);
+    const killed = mutantProblems.length > 0;
 
     results.push({
       id: scenario.id,
       description: scenario.description,
       healthyPassed,
-      healthyV2Problems,
-      healthyV1Errors,
+      healthyProblems,
       killed,
-      killedByV2,
-      killedByV1,
-      mutantV2Problems,
-      mutantV1Errors,
+      mutantProblems,
     });
   }
 
   const totalMutants = results.length;
   const killedMutants = results.filter((r) => r.killed).length;
-  const killedV2Count = results.filter((r) => r.killedByV2).length;
-  const killedV1Count = results.filter((r) => r.killedByV1).length;
   const survivedMutants = results.filter((r) => !r.killed).map((r) => r.id);
   const healthyBaselineRuns = results.length;
   const falsePositives = results.filter((r) => !r.healthyPassed).length;
@@ -146,8 +128,6 @@ export async function runMutationSuite<TRun>(
     killedMutants,
     survivedMutants,
     killScore: killedMutants / totalMutants,
-    v2KillScore: killedV2Count / totalMutants,
-    v1KillScore: killedV1Count / totalMutants,
     healthyBaselineRuns,
     falsePositives,
     falsePositiveRate: falsePositives / healthyBaselineRuns,

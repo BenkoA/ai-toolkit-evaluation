@@ -13,15 +13,19 @@ import {
   deriveIdempotencyKey,
   withHarnessIdempotency,
 } from 'production-agent-testing-kit/faults';
-import { RunBudget } from 'production-agent-testing-kit/guardrails';
-import { TraceRecorder, evaluateTestCaseAsync } from 'production-agent-testing-kit/harness';
-import { CachedRubricJudge } from 'production-agent-testing-kit/judge';
 import {
   DEFAULT_STICKY_MARKER,
+  RunBudget,
+  buildSuiteReport,
   compareReports,
   renderPrDiffCommentMarkdown,
-} from 'production-agent-testing-kit/pr-diff';
-import { buildSuiteReport, type EvalSuiteReport } from 'production-agent-testing-kit/report';
+  type EvalSuiteReport,
+} from 'production-agent-testing-kit/ci';
+import {
+  CachedRubricJudge,
+  TraceRecorder,
+  evaluateTestCaseAsync,
+} from 'production-agent-testing-kit/grading';
 import { SCHEMA_VERSION, type TestCase } from 'production-agent-testing-kit/schemas';
 import {
   parseReportCliArgs,
@@ -534,7 +538,7 @@ describe('eval.config.example.ts and scripts/run-report.ts CLI modes', () => {
 
     writeFileSync(
       customConfig,
-      `import { TraceRecorder } from 'production-agent-testing-kit/harness';
+      `import { TraceRecorder } from 'production-agent-testing-kit';
        export default {
          suiteName: 'Custom Golden Runner Suite',
          skipBuiltInMutations: true,

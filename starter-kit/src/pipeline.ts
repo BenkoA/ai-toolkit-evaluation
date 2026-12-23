@@ -15,10 +15,15 @@
 //                   compares dev and held-out results.
 // Plus expandFromSeed() for teams with no production failures yet.
 
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { extname, join } from "node:path";
 import { suiteRateInterval, type TaskRuns } from "./compare.js";
 import { hash53 } from "./stats.js";
 import { SCHEMA_VERSION, validateTestCase } from "./schemas.js";
 import type {
+  CuratedCaseSeverity,
+  CuratedCaseStatus,
+  CuratedTestCase,
   FailureClass,
   FaultKind,
   FaultSpec,
@@ -1128,4 +1133,305 @@ export function expandFromSeed(
     });
   }
   return drafts;
+}
+
+/* ================================================================== */
+/* 5. Curated Golden Catalog Parsers (Markdown & CSV)                  */
+/* ================================================================== */
+
+export type { CuratedCaseSeverity, CuratedCaseStatus, CuratedTestCase };
+
+function parseCuratedList(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "-" || trimmed.toLowerCase() === "none") return [];
+  const separator = trimmed.includes("->") ? "->" : ",";
+  return trimmed
+    .split(separator)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function parseCuratedOptionalInt(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const n = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function parseCuratedSeverity(raw: string | undefined): CuratedCaseSeverity | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "blocker" || v === "standard" || v === "exploratory") return v;
+  return undefined;
+}
+
+function parseCuratedStatus(raw: string | undefined): CuratedCaseStatus | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "promoted" || v === "quarantined") return v;
+  return undefined;
+}
+
+function rowToCuratedCase(record: Record<string, string>): CuratedTestCase {
+  const id = (record["id"] ?? "").trim();
+  const input = (record["input"] ?? "").trim();
+  if (!id || !input) {
+    throw new Error(`Curated test case row missing required "id" or "input": ${JSON.stringify(record)}`);
+  }
+
+  const severity = parseCuratedSeverity(record["severity"]);
+  const status = parseCuratedStatus(record["status"]);
+  const rawSeed = record["seed_id"]?.trim();
+  const seedId = rawSeed && rawSeed !== "-" && rawSeed.toLowerCase() !== "none" ? rawSeed : undefined;
+
+  return {
+    id,
+    category: (record["category"] ?? "general").trim() || "general",
+    input,
+    expectedTrajectory: parseCuratedList(record["expected_trajectory"]),
+    maxSteps: parseCuratedOptionalInt(record["max_steps"]),
+    criticalTools: parseCuratedList(record["critical_tools"]),
+    notes: record["notes"]?.trim() || undefined,
+    ...(severity !== undefined ? { severity } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(seedId !== undefined ? { seedId } : {}),
+  };
+}
+
+/**
+ * Parses GitHub-flavored Markdown table(s) into CuratedTestCase objects.
+ * Supports core columns (`id | category | input | expected_trajectory | max_steps | critical_tools | notes`)
+ * as well as extended golden metadata (`severity | status | seed_id`), ignoring non-case summary tables.
+ */
+export function parseCuratedMarkdown(markdown: string): CuratedTestCase[] {
+  const rawLines = markdown.split(/\r?\n/).map((l) => l.trim());
+  const blocks: string[][] = [];
+  let currentBlock: string[] = [];
+
+  for (const line of rawLines) {
+    if (line.startsWith("|") && line.endsWith("|")) {
+      currentBlock.push(line);
+    } else if (currentBlock.length > 0) {
+      blocks.push(currentBlock);
+      currentBlock = [];
+    }
+  }
+  if (currentBlock.length > 0) {
+    blocks.push(currentBlock);
+  }
+
+  const splitRow = (line: string): string[] =>
+    line
+      .slice(1, -1)
+      .split(/(?<!\\)\|/)
+      .map((cell) => cell.replace(/\\\|/g, "|").trim());
+
+  const cases: CuratedTestCase[] = [];
+
+  for (const lines of blocks) {
+    if (lines.length < 3) continue;
+    const headers = splitRow(lines[0]!).map((h) => h.toLowerCase().replace(/\s+/g, "_"));
+    if (blocks.length > 1 && (!headers.includes("id") || !headers.includes("input"))) {
+      continue;
+    }
+
+    for (let i = 1; i < lines.length; i++) {
+      const cells = splitRow(lines[i]!);
+      if (cells.every((c) => /^:?-{2,}:?$/.test(c))) {
+        continue;
+      }
+      const record: Record<string, string> = {};
+      headers.forEach((header, idx) => {
+        record[header] = cells[idx] ?? "";
+      });
+      cases.push(rowToCuratedCase(record));
+    }
+  }
+
+  return cases;
+}
+
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      fields.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}
+
+/**
+ * Parses a CSV file (e.g. exported from Google Sheets or Excel by PM/QA)
+ * into CuratedTestCase objects.
+ */
+export function parseCuratedCsv(csv: string): CuratedTestCase[] {
+  const lines = csv
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (lines.length < 2) {
+    return [];
+  }
+
+  const headers = parseCsvLine(lines[0]!).map((h) => h.toLowerCase().replace(/\s+/g, "_"));
+  const cases: CuratedTestCase[] = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const cells = parseCsvLine(lines[i]!);
+    const record: Record<string, string> = {};
+    headers.forEach((header, idx) => {
+      record[header] = cells[idx] ?? "";
+    });
+    cases.push(rowToCuratedCase(record));
+  }
+
+  return cases;
+}
+
+/**
+ * Loads curated test cases from a `.md` or `.csv` file.
+ */
+export function loadCuratedCases(filePath: string): CuratedTestCase[] {
+  const content = readFileSync(filePath, "utf-8");
+  const ext = extname(filePath).toLowerCase();
+
+  if (ext === ".md" || ext === ".markdown") {
+    return parseCuratedMarkdown(content);
+  }
+  if (ext === ".csv") {
+    return parseCuratedCsv(content);
+  }
+
+  throw new Error(`Unsupported curated test case format "${ext}". Expected .md or .csv.`);
+}
+
+/* ================================================================== */
+/* 6. Fixture & Cassette Directory PII Scanner                         */
+/* ================================================================== */
+
+export interface FilePiiScanResult {
+  filePath: string;
+  findings: PiiFinding[];
+}
+
+export interface DirectoryPiiScanSummary {
+  scannedFiles: number;
+  cleanFiles: number;
+  filesWithFindings: FilePiiScanResult[];
+  totalFindings: number;
+}
+
+const SCANNABLE_EXTENSIONS = new Set([".json", ".csv", ".md", ".txt"]);
+
+function isTraceLike(v: unknown): v is Trace {
+  if (!v || typeof v !== "object") return false;
+  const obj = v as Partial<Trace>;
+  return (
+    obj.schemaVersion === SCHEMA_VERSION &&
+    typeof obj.traceId === "string" &&
+    Array.isArray(obj.events)
+  );
+}
+
+/**
+ * Scans a single JSON, CSV, Markdown, or text fixture/cassette file for unredacted PII or secrets.
+ */
+export function scanFixtureFileForPii(
+  filePath: string,
+  rules: RedactionRule[] = DEFAULT_RULES,
+): PiiFinding[] {
+  const raw = readFileSync(filePath, "utf-8");
+  const ext = extname(filePath).toLowerCase();
+
+  if (ext !== ".json") {
+    return scanValueForPii(raw, rules);
+  }
+
+  const parsed: unknown = JSON.parse(raw);
+
+  if (isTraceLike(parsed)) {
+    return scanForPii(parsed, rules);
+  }
+
+  return scanValueForPii(parsed, rules);
+}
+
+function collectFixtureFiles(dirPath: string, acc: string[]): void {
+  if (!existsSync(dirPath)) return;
+  const st = statSync(dirPath);
+  if (st.isFile()) {
+    if (SCANNABLE_EXTENSIONS.has(extname(dirPath).toLowerCase())) {
+      acc.push(dirPath);
+    }
+    return;
+  }
+  if (!st.isDirectory()) return;
+
+  const entries = readdirSync(dirPath, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    const full = join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      collectFixtureFiles(full, acc);
+    } else if (entry.isFile() && SCANNABLE_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+      acc.push(full);
+    }
+  }
+}
+
+/**
+ * Recursively scans fixture/cassette directories (`test_cases/`, `cassettes/`, etc.)
+ * for unredacted PII and secrets.
+ */
+export function scanFixtureDirectoriesForPii(
+  dirs: string[],
+  rules: RedactionRule[] = DEFAULT_RULES,
+): DirectoryPiiScanSummary {
+  const files: string[] = [];
+  for (const dir of dirs) {
+    collectFixtureFiles(dir, files);
+  }
+
+  const filesWithFindings: FilePiiScanResult[] = [];
+  let totalFindings = 0;
+
+  for (const filePath of files) {
+    const findings = scanFixtureFileForPii(filePath, rules);
+    if (findings.length > 0) {
+      filesWithFindings.push({ filePath, findings });
+      totalFindings += findings.length;
+    }
+  }
+
+  return {
+    scannedFiles: files.length,
+    cleanFiles: files.length - filesWithFindings.length,
+    filesWithFindings,
+    totalFindings,
+  };
 }

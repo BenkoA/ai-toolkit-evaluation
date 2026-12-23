@@ -7,13 +7,13 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
-      exclude: ['src/entries/**', 'src/types.ts', 'src/qa-labelling-html.ts'],
+      exclude: ['src/entries/**', 'src/qa-labelling-html.ts'],
       reporter: ['text-summary', 'json-summary'],
       thresholds: {
-        lines: 63,
-        functions: 72,
-        statements: 62,
-        branches: 50,
+        lines: 87,
+        functions: 91,
+        statements: 86,
+        branches: 72,
       },
     },
   },

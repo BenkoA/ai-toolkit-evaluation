@@ -6,21 +6,21 @@ import {
   SideEffectLedger,
   TraceRecorder,
   checkStateExpectation,
-  deriveIdempotencyKey,
-  diffState,
   evaluateTraceAssertions,
   validateTrace,
+  type FaultSpec,
+  type StateExpectation,
+  type TestCase,
+  type Tool,
+  type Trace,
+  type TraceAssertion,
+} from 'production-agent-testing-kit';
+import {
+  deriveIdempotencyKey,
+  diffState,
   withHarnessIdempotency,
-} from 'production-agent-testing-kit';
-import type {
-  FaultSpec,
-  Snapshot,
-  StateExpectation,
-  TestCase,
-  Tool,
-  Trace,
-  TraceAssertion,
-} from 'production-agent-testing-kit';
+} from 'production-agent-testing-kit/faults';
+import type { Snapshot } from 'production-agent-testing-kit/schemas';
 
 export type AgentBehavior = 'safe' | 'buggy_hallucinate_on_empty' | 'buggy_blind_retry';
 

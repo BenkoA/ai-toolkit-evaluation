@@ -1,8 +1,14 @@
 // report-renderers.ts: JSON, JUnit XML, HTML dashboard, and Markdown summary renderers.
 // Re-exported from report.ts for 100% backward compatibility.
 
+import {
+  analyzeCaseFlakiness,
+  type CaseStability,
+  type ResultsHistoryFile,
+} from './history-and-budgeting.js';
 import type { FailureLayer } from './pipeline.js';
 import type { EvalCaseReport, EvalSuiteReport, ReportRenderOptions, TriageLabel } from './report.js';
+import { wilson } from './stats.js';
 
 /* ------------------------------------------------------------------ */
 /* Format Renderers: JSON, JUnit XML, HTML Dashboard, Job Summary MD  */
@@ -886,4 +892,315 @@ export function renderMarkdownSummary(report: EvalSuiteReport): string {
   }
 
   return `${lines.join('\n')}\n`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Standalone Trend Dashboard HTML (History + Flakiness + Sparkline)  */
+/* ------------------------------------------------------------------ */
+
+interface SuiteTrendPoint {
+  runAt: string;
+  mode: 'pr' | 'nightly';
+  passes: number;
+  runs: number;
+  passRate: number;
+  wilsonLow: number;
+  wilsonHigh: number;
+}
+
+function buildSuiteTrendPoints(history: ResultsHistoryFile, maxPoints = 30): SuiteTrendPoint[] {
+  const buckets = new Map<string, { mode: 'pr' | 'nightly'; passes: number; runs: number }>();
+
+  for (const record of Object.values(history.cases)) {
+    for (const entry of record.history) {
+      if (entry.runs <= 0) continue;
+      const prev = buckets.get(entry.runAt) ?? { mode: entry.mode, passes: 0, runs: 0 };
+      prev.passes += entry.passes;
+      prev.runs += entry.runs;
+      buckets.set(entry.runAt, prev);
+    }
+  }
+
+  return [...buckets.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-maxPoints)
+    .map(([runAt, agg]) => {
+      const ci = wilson(agg.passes, agg.runs);
+      return {
+        runAt,
+        mode: agg.mode,
+        passes: agg.passes,
+        runs: agg.runs,
+        passRate: agg.runs > 0 ? agg.passes / agg.runs : 0,
+        wilsonLow: ci.low,
+        wilsonHigh: ci.high,
+      };
+    });
+}
+
+function renderTrendSparklineSvg(points: ReadonlyArray<SuiteTrendPoint>): string {
+  if (points.length === 0) {
+    return '<div class="empty-note">No historical runs recorded yet. Run evaluations across commits to populate trend telemetry.</div>';
+  }
+
+  const width = 640;
+  const height = 200;
+  const padL = 44;
+  const padR = 16;
+  const padT = 16;
+  const padB = 28;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const xFor = (idx: number): number =>
+    points.length === 1 ? padL + plotW / 2 : padL + (idx / (points.length - 1)) * plotW;
+  const yFor = (rate: number): number => padT + (1 - Math.max(0, Math.min(1, rate))) * plotH;
+
+  const upperPts = points.map((p, i) => `${xFor(i).toFixed(1)},${yFor(p.wilsonHigh).toFixed(1)}`);
+  const lowerPts = [...points]
+    .reverse()
+    .map((p, revIdx) => {
+      const origIdx = points.length - 1 - revIdx;
+      return `${xFor(origIdx).toFixed(1)},${yFor(p.wilsonLow).toFixed(1)}`;
+    });
+  const bandPolygon = [...upperPts, ...lowerPts].join(' ');
+  const linePoints = points.map((p, i) => `${xFor(i).toFixed(1)},${yFor(p.passRate).toFixed(1)}`).join(' ');
+
+  const gridLines = [0, 0.5, 0.8, 1.0]
+    .map((tick) => {
+      const y = yFor(tick).toFixed(1);
+      return `<line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="#273244" stroke-dasharray="${tick === 0.8 ? '4 3' : '2 2'}" /><text x="${padL - 8}" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#94a3b8">${Math.round(tick * 100)}%</text>`;
+    })
+    .join('');
+
+  const dots = points
+    .map((p, i) => {
+      const cx = xFor(i).toFixed(1);
+      const cy = yFor(p.passRate).toFixed(1);
+      const tip = `${p.runAt} (${p.mode}): ${p.passes}/${p.runs} (${formatPct(p.passRate)}), Wilson 95% CI [${formatPct(p.wilsonLow)}, ${formatPct(p.wilsonHigh)}]`;
+      return `<circle cx="${cx}" cy="${cy}" r="4" fill="#38bdf8" stroke="#0f172a" stroke-width="1.5"><title>${escapeHtml(tip)}</title></circle>`;
+    })
+    .join('');
+
+  const firstLabel = escapeHtml(points[0]!.runAt.slice(0, 10));
+  const lastLabel = escapeHtml(points[points.length - 1]!.runAt.slice(0, 10));
+
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="Suite pass rate and Wilson 95% confidence interval trend">
+    ${gridLines}
+    ${points.length > 1 ? `<polygon points="${bandPolygon}" fill="rgba(56, 189, 248, 0.18)" />` : ''}
+    ${points.length > 1 ? `<polyline points="${linePoints}" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />` : ''}
+    ${dots}
+    <text x="${padL}" y="${height - 6}" font-size="11" fill="#94a3b8">${firstLabel}</text>
+    <text x="${width - padR}" y="${height - 6}" text-anchor="end" font-size="11" fill="#94a3b8">${lastLabel}</text>
+  </svg>`;
+}
+
+function stabilityBadgeClass(stability: CaseStability): string {
+  switch (stability) {
+    case 'stable_pass':
+      return 'badge-pass';
+    case 'stable_fail':
+      return 'badge-fail';
+    case 'flaky':
+      return 'badge-flaky';
+    case 'new':
+      return 'badge-new';
+  }
+}
+
+/**
+ * Renders a standalone, zero-CDN HTML trend dashboard from rolling `ResultsHistoryFile`
+ * data (and optional latest `EvalSuiteReport` for latency/cost/verdict enrichment).
+ */
+export function renderHistoryDashboardHtml(
+  history: ResultsHistoryFile,
+  latestReport?: EvalSuiteReport,
+): string {
+  const trendPoints = buildSuiteTrendPoints(history);
+  const latestPoint = trendPoints[trendPoints.length - 1];
+  const latestCaseById = new Map<string, EvalCaseReport>(
+    (latestReport?.cases ?? []).map((c) => [c.id, c]),
+  );
+
+  const analyses = Object.values(history.cases)
+    .map((record) => {
+      const analysis = analyzeCaseFlakiness(record);
+      const lastEntry = record.history[record.history.length - 1];
+      const latestRate =
+        lastEntry && lastEntry.runs > 0 ? lastEntry.passes / lastEntry.runs : analysis.passRate;
+      const latestPasses = lastEntry?.passes ?? 0;
+      const latestRuns = lastEntry?.runs ?? 0;
+      return {
+        record,
+        analysis,
+        latestRate,
+        latestPasses,
+        latestRuns,
+        reportCase: latestCaseById.get(record.caseId),
+      };
+    })
+    .sort((a, b) => a.record.caseId.localeCompare(b.record.caseId));
+
+  const flakyLeaderboard = [...analyses]
+    .filter((item) => item.analysis.stability === 'flaky' || item.analysis.outcomeFlips > 0)
+    .sort((a, b) => {
+      if (b.analysis.outcomeFlips !== a.analysis.outcomeFlips) {
+        return b.analysis.outcomeFlips - a.analysis.outcomeFlips;
+      }
+      if (b.analysis.flakinessScore !== a.analysis.flakinessScore) {
+        return b.analysis.flakinessScore - a.analysis.flakinessScore;
+      }
+      return a.record.caseId.localeCompare(b.record.caseId);
+    });
+
+  const flakyCount = analyses.filter((item) => item.analysis.stability === 'flaky').length;
+  const suiteTitle = latestReport ? latestReport.suiteName : 'Agent Evaluation Trend Dashboard';
+
+  const leaderboardHtml =
+    flakyLeaderboard.length === 0
+      ? '<p class="empty-note">No flaky cases detected across the rolling window.</p>'
+      : `<table>
+          <thead>
+            <tr>
+              <th>Case ID</th>
+              <th>Stability</th>
+              <th>Outcome Flips</th>
+              <th>Flakiness Score</th>
+              <th>Window Pass Rate</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${flakyLeaderboard
+              .map(
+                (item) => `<tr>
+              <td><code>${escapeHtml(item.record.caseId)}</code></td>
+              <td><span class="badge ${stabilityBadgeClass(item.analysis.stability)}">${escapeHtml(item.analysis.stability)}</span></td>
+              <td>${item.analysis.outcomeFlips}</td>
+              <td>${item.analysis.flakinessScore.toFixed(2)}</td>
+              <td>${formatPct(item.analysis.passRate)} (${item.analysis.totalPasses}/${item.analysis.totalRuns})</td>
+            </tr>`,
+              )
+              .join('\n')}
+          </tbody>
+        </table>`;
+
+  const caseRowsHtml =
+    analyses.length === 0
+      ? '<tr><td colspan="7" class="empty-note">No cases recorded in history yet.</td></tr>'
+      : analyses
+          .map((item) => {
+            const latCell = item.reportCase
+              ? `${Math.round(item.reportCase.latencyMs.mean)} ms (p95 ${Math.round(item.reportCase.latencyMs.p95)} ms)`
+              : '—';
+            const costCell = item.reportCase ? `$${item.reportCase.costUsd.toFixed(4)}` : '—';
+            return `<tr>
+              <td><code>${escapeHtml(item.record.caseId)}</code></td>
+              <td><span class="badge ${stabilityBadgeClass(item.analysis.stability)}">${escapeHtml(item.analysis.stability)}</span></td>
+              <td>${formatPct(item.latestRate)} (${item.latestPasses}/${item.latestRuns})</td>
+              <td>${item.analysis.outcomeFlips}</td>
+              <td>${item.record.history.length}</td>
+              <td>${escapeHtml(latCell)}</td>
+              <td>${escapeHtml(costCell)}</td>
+            </tr>`;
+          })
+          .join('\n');
+
+  const latestSummaryCards = latestReport
+    ? `<div class="kpi-card">
+        <div class="kpi-label">Latest Gate Verdict</div>
+        <div class="kpi-value ${latestReport.gate.passed ? 'text-pass' : 'text-fail'}">${escapeHtml(latestReport.gate.verdict)}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Latest Total Cost</div>
+        <div class="kpi-value">$${latestReport.totals.costUsd.toFixed(4)}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Latest p95 Latency</div>
+        <div class="kpi-value">${Math.round(latestReport.totals.latencyMs.p95)} ms</div>
+      </div>`
+    : '';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(suiteTitle)} — Trend Dashboard</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b1120; color: #e2e8f0; margin: 0; padding: 24px; line-height: 1.5; }
+    .container { max-width: 1080px; margin: 0 auto; }
+    h1 { margin: 0 0 4px; font-size: 1.6rem; }
+    h2 { margin: 28px 0 12px; font-size: 1.15rem; color: #f8fafc; border-bottom: 1px solid #1e293b; padding-bottom: 6px; }
+    .subtitle { color: #94a3b8; font-size: 0.9rem; margin-bottom: 20px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 24px; }
+    .kpi-card { background: #111827; border: 1px solid #1e293b; border-radius: 10px; padding: 14px 16px; }
+    .kpi-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: #94a3b8; }
+    .kpi-value { font-size: 1.35rem; font-weight: 700; margin-top: 4px; color: #f8fafc; }
+    .text-pass { color: #4ade80; }
+    .text-fail { color: #f87171; }
+    .chart-card { background: #111827; border: 1px solid #1e293b; border-radius: 10px; padding: 16px; }
+    table { width: 100%; border-collapse: collapse; background: #111827; border: 1px solid #1e293b; border-radius: 10px; overflow: hidden; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #1e293b; }
+    th { background: #162033; color: #cbd5e1; font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; }
+    tr:last-child td { border-bottom: none; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; background: #1e293b; padding: 2px 6px; border-radius: 4px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+    .badge-pass { background: rgba(74, 222, 128, 0.16); color: #4ade80; }
+    .badge-fail { background: rgba(248, 113, 113, 0.16); color: #f87171; }
+    .badge-flaky { background: rgba(251, 191, 36, 0.18); color: #fbbf24; }
+    .badge-new { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+    .empty-note { color: #94a3b8; font-style: italic; padding: 12px 0; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>${escapeHtml(suiteTitle)} — Trend Dashboard</h1>
+    <div class="subtitle">Updated ${escapeHtml(history.updatedAt)} &middot; ${analyses.length} tracked case(s) &middot; ${trendPoints.length} historical run(s)</div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Latest Suite Pass Rate</div>
+        <div class="kpi-value">${latestPoint ? formatPct(latestPoint.passRate) : '—'}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Latest Wilson 95% CI</div>
+        <div class="kpi-value">${latestPoint ? `[${formatPct(latestPoint.wilsonLow)}, ${formatPct(latestPoint.wilsonHigh)}]` : '—'}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Flaky Cases</div>
+        <div class="kpi-value">${flakyCount}</div>
+      </div>
+      ${latestSummaryCards}
+    </div>
+
+    <h2>Suite Pass Rate &amp; Wilson 95% CI Trend</h2>
+    <div class="chart-card">
+      ${renderTrendSparklineSvg(trendPoints)}
+    </div>
+
+    <h2>Flaky-Case Leaderboard</h2>
+    ${leaderboardHtml}
+
+    <h2>Per-Case Trend &amp; Stability</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Case ID</th>
+          <th>Stability</th>
+          <th>Latest Pass Rate</th>
+          <th>Flips</th>
+          <th>History Entries</th>
+          <th>Latest Latency</th>
+          <th>Latest Cost</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${caseRowsHtml}
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>
+`;
 }

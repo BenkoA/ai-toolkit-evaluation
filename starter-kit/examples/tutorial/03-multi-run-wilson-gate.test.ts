@@ -12,9 +12,8 @@
  *   - `releaseGate(taskRuns, target, opts)` — two-level bootstrap + pooled Wilson CI gate
  */
 import { describe, expect, it } from 'vitest';
-import { releaseGate } from 'production-agent-testing-kit/compare';
-import type { TaskRuns } from 'production-agent-testing-kit/compare';
-import { evaluateSequential, wilson } from 'production-agent-testing-kit/stats';
+import { evaluateSequential, releaseGate, wilson } from 'production-agent-testing-kit/stats';
+import type { TaskRuns } from 'production-agent-testing-kit/stats';
 
 describe('Lesson 03: Multi-Run Wilson Lower Bounds & Release Gates', () => {
   it('shows why 1/1 (100% raw) and 4/5 (80% raw) fail an 80% reliability bar', () => {

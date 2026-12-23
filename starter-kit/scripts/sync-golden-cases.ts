@@ -7,7 +7,7 @@ import {
   type CuratedCaseSeverity,
   type CuratedCaseStatus,
   type CuratedTestCase,
-} from 'production-agent-testing-kit/pipeline';
+} from 'production-agent-testing-kit/ci';
 
 export const GOLDEN_AUTO_BANNER =
   '<!-- AUTO-GENERATED FROM golden_cases.csv — DO NOT EDIT MANUALLY. Run: npm run golden:sync -->';

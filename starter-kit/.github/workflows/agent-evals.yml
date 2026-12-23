@@ -36,6 +36,48 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  workflow-lint:
+    name: Lint GitHub Actions Workflows
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint workflows with rhysd/actionlint & validate action.yml
+        shell: bash
+        run: |
+          bash <(curl -s https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint
+          if [ -f action/action.yml ]; then
+            python3 -c "import yaml; d = yaml.safe_load(open('action/action.yml')); assert d.get('runs', {}).get('using') == 'composite', 'action/action.yml must use composite'"
+          fi
+
+  test-matrix:
+    name: Test Matrix (Node ${{ matrix.node-version }})
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['22', '24']
+    defaults:
+      run:
+        working-directory: starter-kit
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+          cache-dependency-path: starter-kit/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck, build & test
+        run: npm run typecheck && npm run build && npm test
+
   pr-gate:
     name: PR Gate — Deterministic Trajectory, PII & Schema Checks ($0 API)
     if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -76,13 +118,13 @@ jobs:
         run: npm run build
 
       - name: Scan fixtures & cassettes for unredacted PII / secrets
-        run: npm run check:pii
+        run: node scripts/check-pii.ts
 
       - name: Verify golden_cases.csv and golden_cases.md are in sync
-        run: npm run check:golden
+        run: node scripts/sync-golden-cases.ts --check
 
       - name: Verify rubric judge calibration (Cohen's kappa >= 0.60)
-        run: npm run check:judge
+        run: node scripts/check-judge-calibration.ts
 
       - name: Run trajectory & silent-failure unit tests with coverage
         run: npm run test:coverage
@@ -92,7 +134,7 @@ jobs:
         run: |
           mkdir -p reports "$EVAL_STATE_DIR"
           if [ -f "$EVAL_STATE_DIR/baseline-report.json" ]; then
-            npm run report -- --mode=pr --enforce-gate \
+            node scripts/run-report.ts --mode=pr --enforce-gate \
               --history="$EVAL_STATE_DIR/results-history.json" \
               --baseline="$EVAL_STATE_DIR/baseline-report.json" \
               --pr-diff-out=reports/pr-diff.md
@@ -103,7 +145,7 @@ jobs:
               echo ""
               echo "No PR-mode baseline was restored, so regressions vs \`main\` could not be computed for this run."
             } >> "$GITHUB_STEP_SUMMARY"
-            npm run report -- --mode=pr --enforce-gate \
+            node scripts/run-report.ts --mode=pr --enforce-gate \
               --history="$EVAL_STATE_DIR/results-history.json"
           fi
 
@@ -174,6 +216,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             starter-kit/reports/eval-report.html
+            starter-kit/reports/trend-dashboard.html
             starter-kit/reports/wilson-calculator.html
             starter-kit/reports/eval-report.json
             starter-kit/reports/eval-report.xml
@@ -228,6 +271,10 @@ jobs:
             npm run ci:nightly -- --history="$EVAL_STATE_DIR/results-history.json"
           fi
 
+      - name: Run Stryker mutation testing (non-blocking)
+        continue-on-error: true
+        run: npm run test:mutate
+
       - name: Promote green nightly report to nightly baseline
         if: success() && github.ref == 'refs/heads/main'
         shell: bash
@@ -248,8 +295,10 @@ jobs:
           if-no-files-found: ignore
           path: |
             starter-kit/reports/eval-report.html
+            starter-kit/reports/trend-dashboard.html
             starter-kit/reports/wilson-calculator.html
             starter-kit/reports/eval-report.json
             starter-kit/reports/eval-report.xml
             starter-kit/reports/eval-summary.md
             starter-kit/reports/nightly-drift.md
+            starter-kit/reports/mutation-report.json

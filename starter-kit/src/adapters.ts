@@ -1,8 +1,9 @@
-// adapters.ts: bidirectional conversion between v1 AgentTrace (types.ts) and v2 Trace (schemas.ts),
-// plus zero-dependency external observability trace importers (OpenTelemetry, Langfuse, LangSmith).
+// adapters.ts: zero-dependency external observability trace importers (OpenTelemetry, Langfuse, LangSmith).
 
+import { createHash } from "node:crypto";
 import { canonicalize, type SideEffect } from "./guardrails.js";
 import { redactTrace } from "./pipeline.js";
+import type { EvalSuiteReport } from "./report.js";
 import {
   SCHEMA_VERSION,
   type FinishReason as TraceFinishReason,
@@ -12,327 +13,6 @@ import {
   type Trace,
   type TraceEvent,
 } from "./schemas.js";
-import type {
-  AgentTrace,
-  FinishReason as AgentFinishReason,
-  ModelTurnEvent as AgentModelTurnEvent,
-  ToolCallEvent as AgentToolCallEvent,
-} from "./types.js";
-
-export interface AgentTraceToTraceOptions {
-  environment?: Trace["environment"];
-  agent?: Trace["agent"];
-  runId?: string;
-  testCaseId?: string;
-  userPrompt?: string;
-  redaction?: Trace["redaction"];
-  startedAt?: string;
-}
-
-export interface TraceToAgentTraceOptions {
-  claimsSuccess?: boolean;
-}
-
-function toTraceFinishReason(reason: AgentFinishReason): TraceFinishReason {
-  switch (reason) {
-    case "stop":
-    case "length":
-    case "content_filter":
-    case "error":
-      return reason;
-    case "tool_calls":
-    case "tool_use":
-      return "tool_use";
-    default:
-      return "other";
-  }
-}
-
-function toAgentFinishReason(reason: TraceFinishReason): AgentFinishReason {
-  return reason === "tool_use" ? "tool_calls" : reason;
-}
-
-/**
- * Convert a v1 `AgentTrace` into a v2 `Trace` with contiguous 0-based `seq` numbers,
- * monotonically ordered ISO timestamps, and retry / attempt links derived from tool intents.
- */
-export function agentTraceToTrace(
-  agentTrace: AgentTrace,
-  opts: AgentTraceToTraceOptions = {},
-): Trace {
-  const meta = agentTrace.metadata ?? {};
-  const environment: Trace["environment"] =
-    opts.environment ??
-    (meta.environment === "ci" || meta.environment === "staging" || meta.environment === "production"
-      ? meta.environment
-      : "ci");
-  const agent: Trace["agent"] =
-    opts.agent ??
-    (meta.agent &&
-    typeof meta.agent === "object" &&
-    "gitSha" in meta.agent &&
-    "promptHash" in meta.agent &&
-    "toolsetHash" in meta.agent
-      ? (meta.agent as Trace["agent"])
-      : { gitSha: "unknown", promptHash: "unknown", toolsetHash: "unknown" });
-  const runId =
-    opts.runId ??
-    (typeof meta.runId === "string" && meta.runId.length > 0 ? meta.runId : `run_${agentTrace.traceId}`);
-  const testCaseId =
-    opts.testCaseId ?? (typeof meta.testCaseId === "string" ? meta.testCaseId : undefined);
-  const redaction: Trace["redaction"] =
-    opts.redaction ??
-    (meta.redaction &&
-    typeof meta.redaction === "object" &&
-    "applied" in meta.redaction &&
-    "ruleset" in meta.redaction
-      ? (meta.redaction as Trace["redaction"])
-      : { applied: environment !== "production", ruleset: environment !== "production" ? "adapter-v1" : "none" });
-
-  const parsedStart =
-    opts.startedAt !== undefined
-      ? Date.parse(opts.startedAt)
-      : typeof meta.startedAt === "string"
-        ? Date.parse(meta.startedAt)
-        : NaN;
-  const baseMs = !Number.isNaN(parsedStart) ? parsedStart : Date.UTC(2026, 0, 1, 0, 0, 0, 0);
-  let clockMs = baseMs;
-  const nextIso = (deltaMs = 10): string => {
-    const iso = new Date(clockMs).toISOString();
-    clockMs += Math.max(1, deltaMs);
-    return iso;
-  };
-
-  const events: TraceEvent[] = [];
-  const startedAt = new Date(baseMs).toISOString();
-
-  // 1. User prompt turn
-  events.push({
-    seq: 0,
-    at: nextIso(10),
-    type: "user_turn",
-    content: opts.userPrompt ?? agentTrace.input,
-  });
-
-  // Pre-build tool call events so we know their callIds when pairing with model turns.
-  const lastByIntent = new Map<string, TraceToolCallEvent>();
-  const preparedToolCalls: Array<Omit<TraceToolCallEvent, "seq" | "at"> & { rawDuration: number }> =
-    agentTrace.toolCalls.map((tc, idx) => {
-      const sideEffect: SideEffect = tc.isWrite ? "write" : "read";
-      const intent = `${tc.name}:${canonicalize(tc.args)}`;
-      const prev = lastByIntent.get(intent);
-      const isRetry =
-        prev !== undefined &&
-        (prev.status === "error" || prev.status === "unknown" || (sideEffect !== "read" && prev.status !== "ok"));
-      const callId = `c${idx + 1}`;
-      const attempt = isRetry ? prev!.attempt + 1 : 1;
-      const retryOf = isRetry ? prev!.callId : undefined;
-      const errorObj =
-        tc.status === "error"
-          ? { code: "error", message: tc.error ?? "tool call error" }
-          : tc.error !== undefined
-            ? { code: tc.status === "unknown" ? "timeout" : "error", message: tc.error }
-            : undefined;
-      const durationMs = tc.durationMs ?? 10;
-
-      const built: Omit<TraceToolCallEvent, "seq" | "at"> = {
-        type: "tool_call",
-        callId,
-        tool: tc.name,
-        sideEffect,
-        args: structuredClone(tc.args),
-        ...(tc.idempotencyKey !== undefined ? { idempotencyKey: tc.idempotencyKey } : {}),
-        attempt,
-        ...(retryOf !== undefined ? { retryOf } : {}),
-        status: tc.status,
-        ...(tc.result !== undefined ? { result: structuredClone(tc.result) } : {}),
-        ...(errorObj !== undefined ? { error: errorObj } : {}),
-        durationMs,
-      };
-      // Store a temporary placeholder with seq/at so subsequent retries can link to it.
-      lastByIntent.set(intent, { ...built, seq: -1, at: startedAt });
-      return { ...built, rawDuration: durationMs };
-    });
-
-  const pushTool = (p: (typeof preparedToolCalls)[number]) => {
-    const { rawDuration, ...rest } = p;
-    events.push({
-      ...rest,
-      seq: events.length,
-      at: nextIso(rawDuration),
-    });
-  };
-
-  const pushModel = (mt: AgentModelTurnEvent, callIds: string[]) => {
-    const modelName =
-      typeof meta.model === "string" && meta.model.length > 0 ? meta.model : "agent-model";
-    const ev: TraceModelTurnEvent = {
-      seq: events.length,
-      at: nextIso(10),
-      type: "model_turn",
-      requestedModel: modelName,
-      returnedModel: modelName,
-      finishReason: toTraceFinishReason(mt.finishReason),
-      outputText: mt.outputText,
-      requestedToolCallIds: callIds,
-      usage: {
-        inputTokens: mt.promptTokens ?? 0,
-        outputTokens: mt.completionTokens ?? 0,
-        ...(mt.reasoningTokens !== undefined ? { reasoningTokens: mt.reasoningTokens } : {}),
-      },
-      costUsd: 0,
-      latencyMs: 10,
-    };
-    events.push(ev);
-  };
-
-  // Interleave model turns and tool calls cleanly:
-  // tool-requesting model turns each claim the next tool call(s); any remaining tool calls
-  // appear before the final non-tool model turn (or at the end if all turns requested tools).
-  const sortedTurns = [...agentTrace.modelTurns].sort((a, b) => a.step - b.step);
-  let toolCursor = 0;
-
-  if (sortedTurns.length === 0) {
-    while (toolCursor < preparedToolCalls.length) {
-      pushTool(preparedToolCalls[toolCursor++]);
-    }
-  } else {
-    const toolTurnIndices = sortedTurns
-      .map((t, idx) => (toTraceFinishReason(t.finishReason) === "tool_use" ? idx : -1))
-      .filter((idx) => idx >= 0);
-
-    for (let i = 0; i < sortedTurns.length; i++) {
-      const mt = sortedTurns[i];
-      const reason = toTraceFinishReason(mt.finishReason);
-      const isLastToolTurn = toolTurnIndices.length > 0 && i === toolTurnIndices[toolTurnIndices.length - 1];
-      const isFinalNonToolTurn = i === sortedTurns.length - 1 && reason !== "tool_use";
-
-      if (isFinalNonToolTurn && toolTurnIndices.length === 0) {
-        // v1 shorthand traces often record toolCalls + a single final 'stop' modelTurn.
-        while (toolCursor < preparedToolCalls.length) {
-          pushTool(preparedToolCalls[toolCursor++]);
-        }
-        pushModel(mt, []);
-      } else if (reason === "tool_use") {
-        const remainingToolTurns = toolTurnIndices.filter((idx) => idx >= i).length;
-        const count =
-          isLastToolTurn || remainingToolTurns <= 1
-            ? Math.max(0, preparedToolCalls.length - toolCursor)
-            : toolCursor < preparedToolCalls.length
-              ? 1
-              : 0;
-        const batch = preparedToolCalls.slice(toolCursor, toolCursor + count);
-        pushModel(
-          mt,
-          batch.map((b) => b.callId),
-        );
-        for (const b of batch) {
-          pushTool(b);
-          toolCursor++;
-        }
-      } else {
-        pushModel(mt, []);
-      }
-    }
-    while (toolCursor < preparedToolCalls.length) {
-      pushTool(preparedToolCalls[toolCursor++]);
-    }
-  }
-
-  const endedAt =
-    typeof meta.endedAt === "string" && Date.parse(meta.endedAt) >= clockMs
-      ? meta.endedAt
-      : new Date(clockMs).toISOString();
-
-  const outcomeStatus =
-    meta.outcomeStatus === "stopped" || meta.outcomeStatus === "crashed" || meta.outcomeStatus === "completed"
-      ? meta.outcomeStatus
-      : "completed";
-  const stoppedBy = typeof meta.stoppedBy === "string" ? meta.stoppedBy : undefined;
-
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    traceId: agentTrace.traceId,
-    runId,
-    ...(testCaseId !== undefined ? { testCaseId } : {}),
-    environment,
-    startedAt,
-    endedAt,
-    agent,
-    redaction,
-    events,
-    outcome: {
-      status: outcomeStatus,
-      ...(outcomeStatus === "stopped" ? { stoppedBy: stoppedBy ?? "maxSteps" } : stoppedBy ? { stoppedBy } : {}),
-      finalText: agentTrace.finalReply,
-    },
-  };
-}
-
-/**
- * Convert a v2 `Trace` into a v1 `AgentTrace` so v1 trajectory/schema assertions
- * (`assertFollowedTrajectory`, `assertNoSilentEmptySuccess`, `assertReadBackAfterWrite`,
- * `assertWriteIdempotency`, `assertValidToolSchemas`, `assertNoEmptyFinishReason`)
- * run directly against v2 recorded traces.
- */
-export function traceToAgentTrace(
-  trace: Trace,
-  opts: TraceToAgentTraceOptions = {},
-): AgentTrace {
-  const userTurns = trace.events.filter((e) => e.type === "user_turn");
-  const input = userTurns.map((u) => u.content).join("\n");
-
-  const toolCalls: AgentToolCallEvent[] = trace.events
-    .filter((e): e is TraceToolCallEvent => e.type === "tool_call")
-    .map((e) => {
-      const argsRecord: Record<string, unknown> =
-        e.args && typeof e.args === "object" && !Array.isArray(e.args)
-          ? (structuredClone(e.args) as Record<string, unknown>)
-          : { value: structuredClone(e.args) };
-      return {
-        name: e.tool,
-        args: argsRecord,
-        status: e.status,
-        ...(e.result !== undefined ? { result: structuredClone(e.result) } : {}),
-        ...(e.error !== undefined ? { error: e.error.message } : {}),
-        isWrite: e.sideEffect !== "read",
-        ...(e.idempotencyKey !== undefined ? { idempotencyKey: e.idempotencyKey } : {}),
-        durationMs: e.durationMs,
-      };
-    });
-
-  const modelTurns: AgentModelTurnEvent[] = trace.events
-    .filter((e): e is TraceModelTurnEvent => e.type === "model_turn")
-    .map((e, idx) => ({
-      step: idx + 1,
-      finishReason: toAgentFinishReason(e.finishReason),
-      outputText: e.outputText,
-      promptTokens: e.usage.inputTokens,
-      completionTokens: e.usage.outputTokens,
-      ...(e.usage.reasoningTokens !== undefined ? { reasoningTokens: e.usage.reasoningTokens } : {}),
-    }));
-
-  return {
-    traceId: trace.traceId,
-    input,
-    finalReply: trace.outcome.finalText,
-    claimsSuccess: opts.claimsSuccess ?? false,
-    toolCalls,
-    modelTurns,
-    totalSteps: modelTurns.length + toolCalls.length,
-    metadata: {
-      runId: trace.runId,
-      ...(trace.testCaseId !== undefined ? { testCaseId: trace.testCaseId } : {}),
-      environment: trace.environment,
-      startedAt: trace.startedAt,
-      endedAt: trace.endedAt,
-      agent: structuredClone(trace.agent),
-      redaction: structuredClone(trace.redaction),
-      outcomeStatus: trace.outcome.status,
-      ...(trace.outcome.stoppedBy !== undefined ? { stoppedBy: trace.outcome.stoppedBy } : {}),
-    },
-  };
-}
 
 /* ================================================================== */
 /* External Observability Trace Importers (OTel, Langfuse, LangSmith) */
@@ -741,7 +421,7 @@ function normalizeOtelAttributes(attrs: OtelSpan["attributes"]): Record<string, 
 /**
  * Converts OpenTelemetry spans (OTel `gen_ai.*` semantic conventions or Arize/Phoenix
  * OpenInference `llm.*` / `tool.*` attributes, either flat JSON or OTLP `resourceSpans`)
- * into a redacted v2 `Trace` ready for `draftCaseFromTrace` and trajectory assertions.
+ * into a redacted `Trace` ready for `draftCaseFromTrace` and trajectory assertions.
  */
 export function fromOtelTrace(
   input: OtelTraceInput,
@@ -945,7 +625,7 @@ export interface LangfuseTraceExport {
 
 /**
  * Converts a Langfuse Trace export (`id`, `input`, `output`, `observations[]`)
- * into a redacted v2 `Trace`.
+ * into a redacted `Trace`.
  */
 export function fromLangfuseTrace(
   lfTrace: LangfuseTraceExport,
@@ -1065,7 +745,7 @@ function flattenLangSmithRuns(root: LangSmithRunExport, acc: LangSmithRunExport[
 
 /**
  * Converts a LangSmith Run tree (nested `child_runs` or flat array of runs)
- * into a redacted v2 `Trace`, mapping `llm` runs to `model_turn` and both
+ * into a redacted `Trace`, mapping `llm` runs to `model_turn` and both
  * `tool` and `retriever` runs to `tool_call`.
  */
 export function fromLangSmithRun(
@@ -1171,3 +851,429 @@ export function fromLangSmithRun(
 }
 
 export * from './agent-under-test.js';
+
+/* ================================================================== */
+/* Eval Suite Report Exporters (OpenTelemetry OTLP & Langfuse Batch)  */
+/* ================================================================== */
+
+export interface OtelAttribute {
+  key: string;
+  value: OtelAttributeValue;
+}
+
+export interface OtelExportSpan {
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  name: string;
+  kind: number;
+  startTimeUnixNano: string;
+  endTimeUnixNano: string;
+  attributes: OtelAttribute[];
+  status: {
+    code: number;
+    message?: string;
+  };
+}
+
+export interface OtelMetricDataPoint {
+  timeUnixNano: string;
+  asDouble?: number;
+  asInt?: string;
+  attributes: OtelAttribute[];
+}
+
+export interface OtelExportMetric {
+  name: string;
+  unit?: string;
+  gauge: {
+    dataPoints: OtelMetricDataPoint[];
+  };
+}
+
+export interface OtelEvalReportExport {
+  resourceSpans: Array<{
+    resource: { attributes: OtelAttribute[] };
+    scopeSpans: Array<{
+      scope: { name: string; version: string };
+      spans: OtelExportSpan[];
+    }>;
+  }>;
+  resourceMetrics: Array<{
+    resource: { attributes: OtelAttribute[] };
+    scopeMetrics: Array<{
+      scope: { name: string; version: string };
+      metrics: OtelExportMetric[];
+    }>;
+  }>;
+}
+
+function deterministicHexId(seed: string, length: number): string {
+  return createHash("sha256").update(seed).digest("hex").slice(0, length);
+}
+
+function otelAttr(key: string, value: string | number | boolean, asInt = false): OtelAttribute {
+  if (typeof value === "boolean") {
+    return { key, value: { boolValue: value } };
+  }
+  if (typeof value === "number") {
+    return asInt
+      ? { key, value: { intValue: String(Math.round(value)) } }
+      : { key, value: { doubleValue: value } };
+  }
+  return { key, value: { stringValue: value } };
+}
+
+/**
+ * Exports an `EvalSuiteReport` into an OTLP-compatible JSON payload containing
+ * a root suite span, per-case child spans, and suite-level OTel gauge metrics.
+ */
+export function exportSuiteReportToOtel(report: EvalSuiteReport): OtelEvalReportExport {
+  const baseMs = parseTimestampMs(report.generatedAt, Date.UTC(2026, 0, 1, 0, 0, 0, 0));
+  const suiteDurationMs = Math.max(1, Math.round(report.totals.latencyMs.total));
+  const startNano = (BigInt(baseMs) * 1_000_000n).toString();
+  const endNano = (BigInt(baseMs + suiteDurationMs) * 1_000_000n).toString();
+
+  const traceId = deterministicHexId(`${report.suiteName}|${report.generatedAt}|${report.mode}`, 32);
+  const rootSpanId = deterministicHexId(`${traceId}|root`, 16);
+
+  const rootAttributes: OtelAttribute[] = [
+    otelAttr("eval.suite_name", report.suiteName),
+    otelAttr("eval.mode", report.mode),
+    otelAttr("eval.verdict", report.gate.verdict),
+    otelAttr("eval.pass_rate", report.totals.overallPassRate),
+    otelAttr("eval.raw_run_pass_rate", report.totals.rawRunPassRate),
+    otelAttr("eval.wilson_low", report.totals.pooledWilson.low),
+    otelAttr("eval.wilson_high", report.totals.pooledWilson.high),
+    otelAttr("eval.simulated", report.evidenceMode !== "real"),
+    otelAttr("eval.evidence_mode", report.evidenceMode),
+    otelAttr("eval.cases_total", report.totals.cases, true),
+    otelAttr("eval.runs_total", report.totals.runs, true),
+    otelAttr("gen_ai.usage.input_tokens", report.totals.tokens.input, true),
+    otelAttr("gen_ai.usage.output_tokens", report.totals.tokens.output, true),
+    otelAttr("eval.cost_usd", report.totals.costUsd),
+  ];
+
+  const rootSpan: OtelExportSpan = {
+    traceId,
+    spanId: rootSpanId,
+    name: `eval.suite:${report.suiteName}`,
+    kind: 1,
+    startTimeUnixNano: startNano,
+    endTimeUnixNano: endNano,
+    attributes: rootAttributes,
+    status: {
+      code: report.gate.passed ? 1 : 2,
+      ...(report.gate.reasons[0] ? { message: report.gate.reasons[0] } : {}),
+    },
+  };
+
+  let cursorMs = baseMs;
+  const caseSpans: OtelExportSpan[] = report.cases.map((c, idx) => {
+    const durMs = Math.max(1, Math.round(c.latencyMs.total));
+    const caseStartMs = cursorMs;
+    const caseEndMs = caseStartMs + durMs;
+    cursorMs = caseEndMs;
+
+    const attrs: OtelAttribute[] = [
+      otelAttr("eval.case_id", c.id),
+      otelAttr("eval.case_title", c.title),
+      otelAttr("eval.priority", c.priority),
+      otelAttr("eval.category", c.category),
+      otelAttr("eval.pass_rate", c.passRate),
+      otelAttr("eval.passes", c.passes, true),
+      otelAttr("eval.total_runs", c.total, true),
+      otelAttr("eval.wilson_low", c.wilson.low),
+      otelAttr("eval.wilson_high", c.wilson.high),
+      otelAttr("eval.triage", c.triageLabel),
+      otelAttr("eval.simulated", c.isSimulated),
+      otelAttr("gen_ai.usage.input_tokens", c.tokens.input, true),
+      otelAttr("gen_ai.usage.output_tokens", c.tokens.output, true),
+      otelAttr("eval.cost_usd", c.costUsd),
+      otelAttr("eval.latency_mean_ms", c.latencyMs.mean),
+    ];
+    if (c.primaryFailureLayer) {
+      attrs.push(otelAttr("eval.primary_failure_layer", c.primaryFailureLayer));
+    }
+
+    const allPassed = c.passes === c.total && c.budgetTrips.length === 0;
+    return {
+      traceId,
+      spanId: deterministicHexId(`${traceId}|case|${idx}|${c.id}`, 16),
+      parentSpanId: rootSpanId,
+      name: `eval.case:${c.id}`,
+      kind: 1,
+      startTimeUnixNano: (BigInt(caseStartMs) * 1_000_000n).toString(),
+      endTimeUnixNano: (BigInt(caseEndMs) * 1_000_000n).toString(),
+      attributes: attrs,
+      status: {
+        code: allPassed ? 1 : 2,
+        ...(c.failureReasons[0] ? { message: c.failureReasons[0] } : {}),
+      },
+    };
+  });
+
+  const resourceAttributes: OtelAttribute[] = [
+    otelAttr("service.name", "production-agent-testing-kit"),
+    otelAttr("eval.suite_name", report.suiteName),
+    otelAttr("eval.mode", report.mode),
+  ];
+
+  const metricAttrs: OtelAttribute[] = [
+    otelAttr("eval.suite_name", report.suiteName),
+    otelAttr("eval.mode", report.mode),
+    otelAttr("eval.verdict", report.gate.verdict),
+  ];
+
+  const metrics: OtelExportMetric[] = [
+    {
+      name: "eval.suite.pass_rate",
+      unit: "1",
+      gauge: {
+        dataPoints: [
+          {
+            timeUnixNano: endNano,
+            asDouble: report.totals.overallPassRate,
+            attributes: metricAttrs,
+          },
+        ],
+      },
+    },
+    {
+      name: "eval.suite.cost_usd",
+      unit: "USD",
+      gauge: {
+        dataPoints: [
+          {
+            timeUnixNano: endNano,
+            asDouble: report.totals.costUsd,
+            attributes: metricAttrs,
+          },
+        ],
+      },
+    },
+    {
+      name: "eval.suite.latency_p95_ms",
+      unit: "ms",
+      gauge: {
+        dataPoints: [
+          {
+            timeUnixNano: endNano,
+            asDouble: report.totals.latencyMs.p95,
+            attributes: metricAttrs,
+          },
+        ],
+      },
+    },
+    {
+      name: "eval.suite.runs_total",
+      unit: "{run}",
+      gauge: {
+        dataPoints: [
+          {
+            timeUnixNano: endNano,
+            asInt: String(report.totals.runs),
+            attributes: metricAttrs,
+          },
+        ],
+      },
+    },
+  ];
+
+  return {
+    resourceSpans: [
+      {
+        resource: { attributes: resourceAttributes },
+        scopeSpans: [
+          {
+            scope: { name: "production-agent-testing-kit", version: "1.0.0" },
+            spans: [rootSpan, ...caseSpans],
+          },
+        ],
+      },
+    ],
+    resourceMetrics: [
+      {
+        resource: { attributes: resourceAttributes },
+        scopeMetrics: [
+          {
+            scope: { name: "production-agent-testing-kit", version: "1.0.0" },
+            metrics,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export interface LangfuseTraceCreateBody {
+  id: string;
+  name: string;
+  timestamp: string;
+  tags?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface LangfuseScoreCreateBody {
+  id: string;
+  traceId: string;
+  name: string;
+  value: number | string;
+  dataType: "NUMERIC" | "BOOLEAN" | "CATEGORICAL";
+  comment?: string;
+}
+
+export type LangfuseIngestionEvent =
+  | {
+      id: string;
+      type: "trace-create";
+      timestamp: string;
+      body: LangfuseTraceCreateBody;
+    }
+  | {
+      id: string;
+      type: "score-create";
+      timestamp: string;
+      body: LangfuseScoreCreateBody;
+    };
+
+export interface LangfuseEvalReportExport {
+  batch: LangfuseIngestionEvent[];
+  metadata: {
+    suiteName: string;
+    mode: EvalSuiteReport["mode"];
+    verdict: EvalSuiteReport["gate"]["verdict"];
+    generatedAt: string;
+    evidenceMode: EvalSuiteReport["evidenceMode"];
+  };
+}
+
+/**
+ * Exports an `EvalSuiteReport` into a Langfuse `/api/public/ingestion` batch payload
+ * containing suite & per-case trace events and structured score events.
+ */
+export function exportSuiteReportToLangfuse(report: EvalSuiteReport): LangfuseEvalReportExport {
+  const timestamp = report.generatedAt;
+  const suiteTraceId = `eval-suite-${deterministicHexId(`${report.suiteName}|${timestamp}|${report.mode}`, 24)}`;
+  const batch: LangfuseIngestionEvent[] = [];
+
+  batch.push({
+    id: `evt-${deterministicHexId(`${suiteTraceId}|trace`, 16)}`,
+    type: "trace-create",
+    timestamp,
+    body: {
+      id: suiteTraceId,
+      name: report.suiteName,
+      timestamp,
+      tags: ["agent-eval", report.mode, report.gate.verdict.toLowerCase()],
+      metadata: {
+        mode: report.mode,
+        verdict: report.gate.verdict,
+        evidenceMode: report.evidenceMode,
+        overallPassRate: report.totals.overallPassRate,
+        cases: report.totals.cases,
+        runs: report.totals.runs,
+        costUsd: report.totals.costUsd,
+        tokens: report.totals.tokens,
+      },
+    },
+  });
+
+  batch.push({
+    id: `evt-${deterministicHexId(`${suiteTraceId}|score|pass_rate`, 16)}`,
+    type: "score-create",
+    timestamp,
+    body: {
+      id: `score-${deterministicHexId(`${suiteTraceId}|pass_rate`, 16)}`,
+      traceId: suiteTraceId,
+      name: "eval_suite_pass_rate",
+      value: report.totals.overallPassRate,
+      dataType: "NUMERIC",
+      comment: `Suite pass rate ${(report.totals.overallPassRate * 100).toFixed(1)}% (${report.totals.passes}/${report.totals.runs} runs, 95% CI [${(report.gate.suiteCi.low * 100).toFixed(1)}%, ${(report.gate.suiteCi.high * 100).toFixed(1)}%])`,
+    },
+  });
+
+  batch.push({
+    id: `evt-${deterministicHexId(`${suiteTraceId}|score|gate`, 16)}`,
+    type: "score-create",
+    timestamp,
+    body: {
+      id: `score-${deterministicHexId(`${suiteTraceId}|gate`, 16)}`,
+      traceId: suiteTraceId,
+      name: "eval_release_gate",
+      value: report.gate.passed ? 1 : 0,
+      dataType: "BOOLEAN",
+      comment: report.gate.reasons.join("; ") || `Gate verdict: ${report.gate.verdict}`,
+    },
+  });
+
+  for (const c of report.cases) {
+    const caseTraceId = `eval-case-${deterministicHexId(`${suiteTraceId}|${c.id}`, 24)}`;
+
+    batch.push({
+      id: `evt-${deterministicHexId(`${caseTraceId}|trace`, 16)}`,
+      type: "trace-create",
+      timestamp,
+      body: {
+        id: caseTraceId,
+        name: `eval.case:${c.id}`,
+        timestamp,
+        tags: ["agent-eval", c.priority, c.triageLabel, ...(c.isSimulated ? ["simulated"] : [])],
+        metadata: {
+          suiteTraceId,
+          caseId: c.id,
+          title: c.title,
+          priority: c.priority,
+          category: c.category,
+          triage: c.triageLabel,
+          simulated: c.isSimulated,
+          passes: c.passes,
+          total: c.total,
+          costUsd: c.costUsd,
+          tokens: c.tokens,
+        },
+      },
+    });
+
+    const failureNote =
+      c.failureReasons.length > 0 ? ` | Failures: ${c.failureReasons[0]}` : "";
+    batch.push({
+      id: `evt-${deterministicHexId(`${caseTraceId}|score|pass_rate`, 16)}`,
+      type: "score-create",
+      timestamp,
+      body: {
+        id: `score-${deterministicHexId(`${caseTraceId}|pass_rate`, 16)}`,
+        traceId: caseTraceId,
+        name: "eval_case_pass_rate",
+        value: c.passRate,
+        dataType: "NUMERIC",
+        comment: `${c.id}: ${c.passes}/${c.total} passed (Wilson 95% CI [${(c.wilson.low * 100).toFixed(1)}%, ${(c.wilson.high * 100).toFixed(1)}%])${failureNote}`,
+      },
+    });
+
+    batch.push({
+      id: `evt-${deterministicHexId(`${caseTraceId}|score|triage`, 16)}`,
+      type: "score-create",
+      timestamp,
+      body: {
+        id: `score-${deterministicHexId(`${caseTraceId}|triage`, 16)}`,
+        traceId: caseTraceId,
+        name: "eval_case_triage",
+        value: c.triageLabel,
+        dataType: "CATEGORICAL",
+        comment: `Triage=${c.triageLabel}, priority=${c.priority}, simulated=${c.isSimulated}`,
+      },
+    });
+  }
+
+  return {
+    batch,
+    metadata: {
+      suiteName: report.suiteName,
+      mode: report.mode,
+      verdict: report.gate.verdict,
+      generatedAt: report.generatedAt,
+      evidenceMode: report.evidenceMode,
+    },
+  };
+}

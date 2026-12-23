@@ -21,7 +21,7 @@ import {
   withHarnessIdempotency,
 } from 'production-agent-testing-kit/faults';
 import type { Tool } from 'production-agent-testing-kit/faults';
-import { TraceRecorder, evaluateTraceAssertions } from 'production-agent-testing-kit/harness';
+import { TraceRecorder, evaluateTraceAssertions } from 'production-agent-testing-kit/grading';
 import type { StateExpectation, TraceAssertion } from 'production-agent-testing-kit/schemas';
 
 const EXPECT_SINGLE_REFUND: StateExpectation = {

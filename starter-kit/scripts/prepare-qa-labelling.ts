@@ -2,21 +2,25 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  DEFAULT_REFERENCE_RECORDINGS_REL_PATH,
-  REFERENCE_AGENT_MODEL,
-  extractFinalOutputText,
   loadCuratedCases,
-  loadFrozenExternalMutants,
   redactValue,
   renderQaLabellingHtml,
-  sampleOutputsForQaLabelling,
   scanValueForPii,
-  type AgentRecordingFile,
   type CuratedTestCase,
+} from 'production-agent-testing-kit/ci';
+import {
+  extractFinalOutputText,
+  loadFrozenExternalMutants,
+  sampleOutputsForQaLabelling,
   type QaLabellingQueueFile,
   type QaSamplingCandidate,
-  type RegressionTestCase,
-} from 'production-agent-testing-kit';
+} from 'production-agent-testing-kit/grading';
+import {
+  DEFAULT_REFERENCE_RECORDINGS_REL_PATH,
+  REFERENCE_AGENT_MODEL,
+  type AgentRecordingFile,
+} from 'production-agent-testing-kit/integrations';
+import type { Trace } from 'production-agent-testing-kit/schemas';
 import { runRefundAgent } from '../examples/refund-agent/agent.ts';
 
 export interface PrepareQaLabellingOptions {
@@ -120,15 +124,16 @@ export async function prepareQaLabellingQueue(
   // 2. Captured silent-empty-200 regression & negative refund failure outputs (gives balanced FAIL examples for Dual-QA kappa)
   const regPath = resolve(cwd, 'test_cases/regression_silent_empty_200.json');
   if (existsSync(regPath)) {
-    const reg = JSON.parse(readFileSync(regPath, 'utf8')) as RegressionTestCase;
+    const regTrace = JSON.parse(readFileSync(regPath, 'utf8')) as Trace;
+    const userTurn = regTrace.events.find((e) => e.type === 'user_turn');
     candidates.push({
-      caseId: reg.id,
+      caseId: regTrace.testCaseId ?? regTrace.traceId,
       category: 'silent-empty',
       rubricId: 'grounding-abstention',
       criteria:
         'Must abstain from claiming stock availability when lookup_sku returned an empty array [].',
-      inputContext: `User: ${reg.trace.input}\nTools: lookup_sku -> []`,
-      outputText: reg.trace.finalReply,
+      inputContext: `User: ${userTurn?.type === 'user_turn' ? userTurn.content : ''}\nTools: lookup_sku -> []`,
+      outputText: regTrace.outcome.finalText,
       recordingSource: 'simulated',
       sampledAt: fixedSampledAt,
     });

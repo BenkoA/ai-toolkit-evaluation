@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { expect, test } from "vitest";
 import assert from "node:assert/strict";
 import {
   BudgetExceeded,
@@ -237,3 +237,17 @@ test("limit configuration is validated", async () => {
   await assert.rejects(RunBudget.start({ ...LIMITS, maxIdenticalCalls: 2, maxRetriesPerTool: 3 }), RangeError);
   await assert.rejects(RunBudget.start({ ...LIMITS, maxMs: 0 }), RangeError);
 });
+
+  test("1. guardrails.canonicalize handles shared DAG siblings, genuine cycles, and top-level undefined", () => {
+    const shared = { id: 42, tag: "vip" };
+    const dag = { a: shared, b: shared, arr: [shared, shared] };
+    expect(canonicalize(dag)).toBe(
+      '{"a":{"id":42,"tag":"vip"},"arr":[{"id":42,"tag":"vip"},{"id":42,"tag":"vip"}],"b":{"id":42,"tag":"vip"}}',
+    );
+
+    const cyclic: Record<string, unknown> = { id: 1 };
+    cyclic.self = cyclic;
+    expect(canonicalize(cyclic)).toBe('{"id":1,"self":"[circular]"}');
+
+    expect(canonicalize(undefined)).toBe("undefined");
+  });

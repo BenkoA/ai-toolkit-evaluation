@@ -2,15 +2,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { validateTestCase, type TestCase } from '../src/schemas.js';
 import {
   expandFromSeed,
   loadCuratedCases,
   promote,
   promoteCase,
   scanValueForPii,
-  validateTestCase,
-} from 'production-agent-testing-kit';
-import type { TestCase } from 'production-agent-testing-kit';
+} from '../src/pipeline.js';
 import {
   GOLDEN_AUTO_BANNER,
   checkGoldenSync,

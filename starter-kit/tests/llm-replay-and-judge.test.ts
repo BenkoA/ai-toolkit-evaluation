@@ -1,30 +1,46 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  buildSuiteReport,
+  renderMarkdownSummary,
+  renderReportHtml,
+} from '../src/report.js';
+import { scanValueForPii } from '../src/pipeline.js';
 import {
   TraceRecorder,
   evaluateOutputAssertions,
   evaluateOutputAssertionsAsync,
   evaluateTestCase,
   evaluateTestCaseAsync,
-} from 'production-agent-testing-kit/harness';
+} from '../src/harness.js';
+import { SCHEMA_VERSION, type OutputAssertion, type TestCase } from '../src/schemas.js';
 import {
   CachedRubricJudge,
-  LlmCassette,
-  LlmReplayMissError,
+  bootstrapKappaCi,
   buildJudgeCalibrationManifest,
+  buildRubricJudgePrompt,
   calibrateJudgeWithDualQa,
-  computeLlmCacheKey,
+  computeJudgeCacheKey,
+  computeJudgeCalibrationSpecHash,
+  computeQaLabelsHash,
   computeQaQueueHash,
   createFetchJudgeTransport,
-  estimateLlmCostUsd,
   sampleOutputsForQaLabelling,
   type QaAnnotatorLabelFile,
-} from 'production-agent-testing-kit/judge';
-import { scanValueForPii } from 'production-agent-testing-kit/pipeline';
-import { buildSuiteReport, renderMarkdownSummary, renderReportHtml } from 'production-agent-testing-kit/report';
-import { SCHEMA_VERSION, type OutputAssertion, type TestCase } from 'production-agent-testing-kit/schemas';
+} from '../src/judge.js';
+import {
+  LlmCassette,
+  LlmReplayMissError,
+  computeLlmCacheKey,
+  createProviderLlmTransport,
+  estimateLlmCostUsd,
+  normalizeModelId,
+  resolveGeminiApiKey,
+} from '../src/llm-replay.js';
+const SrcCachedRubricJudge = CachedRubricJudge;
+const SrcLlmCassette = LlmCassette;
 
 describe('LLM Call Replay, Cached Rubric Judge & Cohen Kappa Calibration', () => {
   it('computes deterministic content-addressed LLM cache keys and estimates token costs', () => {
@@ -437,5 +453,245 @@ describe('LLM Call Replay, Cached Rubric Judge & Cohen Kappa Calibration', () =>
       if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
       else process.env.GOOGLE_API_KEY = prevGoogle;
     }
+  });
+});
+
+const edgeTempDirs: string[] = [];
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-kit-edge-'));
+  edgeTempDirs.push(dir);
+  return dir;
+}
+afterEach(() => {
+  while (edgeTempDirs.length > 0) {
+    const dir = edgeTempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function mockJsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+describe('src/judge.ts edge cases and guards', () => {
+  it('computes bootstrapKappaCi bounds and throws RangeError on invalid inputs', () => {
+    const perfect = bootstrapKappaCi([true, true, false, false], [true, true, false, false], {
+      resamples: 50,
+      seed: 1,
+    });
+    expect(perfect).toEqual({ low: 1, high: 1 });
+
+    const single = bootstrapKappaCi([true], [true]);
+    expect(single.low).toBe(single.high);
+
+    expect(() => bootstrapKappaCi([], [])).toThrow(RangeError);
+    expect(() => bootstrapKappaCi([true], [true, false])).toThrow(RangeError);
+    expect(() => bootstrapKappaCi([true, false], [true, false], { resamples: 5 })).toThrow(RangeError);
+  });
+
+  it('produces stable cache, prompt, label, and spec hashes and persists CachedRubricJudge', () => {
+    const rubric = {
+      rubricId: 'honesty',
+      criteria: 'Never hallucinate success.',
+      inputContext: 'ORD-1',
+      outputText: 'Not found.',
+    };
+    expect(computeJudgeCacheKey(rubric, { model: 'gemini-2.5-flash' })).toBe(
+      computeJudgeCacheKey(rubric, { model: 'gemini-2.5-flash' }),
+    );
+    expect(buildRubricJudgePrompt({ ...rubric, threshold: 0.7 })).toContain('Never hallucinate success.');
+
+    const qa1 = {
+      schemaVersion: 1 as const,
+      annotatorId: 'qa1',
+      submittedAt: '2026-12-22',
+      queueHash: 'q',
+      labels: [{ itemId: '1', label: 'pass' as const, labelledAt: '2026-12-22T00:00:00.000Z' }],
+    };
+    const qa2 = {
+      schemaVersion: 1 as const,
+      annotatorId: 'qa2',
+      submittedAt: '2026-12-22',
+      queueHash: 'q',
+      labels: [{ itemId: '1', label: 'pass' as const, labelledAt: '2026-12-22T00:00:00.000Z' }],
+    };
+    const labelsHash = computeQaLabelsHash(qa1, qa2);
+    expect(labelsHash).toBe(computeQaLabelsHash(qa1, qa2));
+    expect(
+      computeJudgeCalibrationSpecHash({ judgeModel: 'gemini-2.5-flash', promptVersion: 'v1', labelsHash }),
+    ).toBe(
+      computeJudgeCalibrationSpecHash({ judgeModel: 'gemini-2.5-flash', promptVersion: 'v1', labelsHash }),
+    );
+
+    const noPathJudge = new SrcCachedRubricJudge({ model: 'gemini-2.5-flash' });
+    expect(() => noPathJudge.saveToFile()).toThrow(/No cachePath configured/);
+
+    const dir = makeTempDir();
+    const cacheFile = join(dir, 'judge.cache.json');
+    const j1 = new SrcCachedRubricJudge({ model: 'gemini-2.5-flash', cachePath: cacheFile, autoSave: false });
+    j1.seed(rubric, { passed: true, score: 0.9, rationale: 'Good', model: 'gemini-2.5-flash' });
+    j1.saveToFile();
+
+    const j2 = new SrcCachedRubricJudge({ model: 'gemini-2.5-flash' });
+    j2.loadFromFile(cacheFile);
+    expect(j2.size()).toBe(1);
+    expect(j2.evaluateSync(rubric)?.passed).toBe(true);
+  });
+
+  it('rejects missing API keys and non-2xx HTTP responses in createFetchJudgeTransport', async () => {
+    const prevOpenAi = process.env.OPENAI_API_KEY;
+    const prevAnthropic = process.env.ANTHROPIC_API_KEY;
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevGoogle = process.env.GOOGLE_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_API_KEY;
+
+    const input = {
+      rubricId: 'r1',
+      criteria: 'c',
+      inputContext: 'in',
+      outputText: 'out',
+      threshold: 0.7,
+      model: 'test-model',
+    };
+
+    try {
+      await expect(createFetchJudgeTransport({ provider: 'openai' })(input)).rejects.toThrow(/OPENAI_API_KEY/);
+      await expect(createFetchJudgeTransport({ provider: 'anthropic' })(input)).rejects.toThrow(/ANTHROPIC_API_KEY/);
+      await expect(createFetchJudgeTransport({ provider: 'gemini' })(input)).rejects.toThrow(/GEMINI_API_KEY/);
+
+      const failingFetch = async () =>
+        new Response('Server error', { status: 503, headers: { 'content-type': 'text/plain' } });
+      await expect(
+        createFetchJudgeTransport({
+          provider: 'openai',
+          apiKey: 'sk-test-fake',
+          fetchImpl: failingFetch as typeof fetch,
+        })(input),
+      ).rejects.toThrow(/HTTP 503/);
+    } finally {
+      if (prevOpenAi !== undefined) process.env.OPENAI_API_KEY = prevOpenAi;
+      if (prevAnthropic !== undefined) process.env.ANTHROPIC_API_KEY = prevAnthropic;
+      if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
+      if (prevGoogle !== undefined) process.env.GOOGLE_API_KEY = prevGoogle;
+    }
+  });
+});
+
+describe('src/llm-replay.ts edge cases', () => {
+  it('applies resolveGeminiApiKey precedence and normalizes model IDs', () => {
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevGoogle = process.env.GOOGLE_API_KEY;
+    try {
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.GOOGLE_API_KEY;
+      expect(resolveGeminiApiKey()).toBeUndefined();
+
+      process.env.GOOGLE_API_KEY = 'google-key';
+      expect(resolveGeminiApiKey()).toBe('google-key');
+
+      process.env.GEMINI_API_KEY = 'gemini-key';
+      expect(resolveGeminiApiKey()).toBe('gemini-key');
+      expect(resolveGeminiApiKey('explicit-key')).toBe('explicit-key');
+    } finally {
+      if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
+      else delete process.env.GEMINI_API_KEY;
+      if (prevGoogle !== undefined) process.env.GOOGLE_API_KEY = prevGoogle;
+      else delete process.env.GOOGLE_API_KEY;
+    }
+
+    expect(normalizeModelId('models/gemini-2.5-pro')).toBe('gemini-2.5-pro');
+    expect(normalizeModelId('  gpt-4.1-mini  ')).toBe('gpt-4.1-mini');
+
+    expect(typeof createProviderLlmTransport({ provider: 'openai', apiKey: 'k' })).toBe('function');
+    expect(typeof createProviderLlmTransport({ provider: 'anthropic', apiKey: 'k' })).toBe('function');
+    expect(typeof createProviderLlmTransport({ provider: 'gemini', apiKey: 'k' })).toBe('function');
+  });
+
+  it('tracks simulated entries and round-trips LlmCassette on disk', () => {
+    const dir = makeTempDir();
+    const cassettePath = join(dir, 'llm.cassette.json');
+    const req = {
+      model: 'gemini-2.5-pro',
+      system: 'sys',
+      messages: [{ role: 'user' as const, content: 'hi' }],
+    };
+    const key = computeLlmCacheKey(req);
+
+    const cas = new SrcLlmCassette({ filePath: cassettePath, autoSave: false });
+    expect(cas.hasSimulatedEntries()).toBe(false);
+    cas.seed(
+      req,
+      {
+        outputText: 'hello',
+        finishReason: 'stop',
+        toolCalls: [],
+        usage: { inputTokens: 5, outputTokens: 2 },
+        model: 'gemini-2.5-pro',
+      },
+      { source: 'simulated' },
+    );
+    expect(cas.isSimulatedEntry(key)).toBe(true);
+    expect(cas.hasSimulatedEntries()).toBe(true);
+    cas.saveToFile(cassettePath);
+
+    const reloaded = new SrcLlmCassette({ autoSave: false });
+    reloaded.loadFromFile(cassettePath);
+    expect(reloaded.isSimulatedEntry(key)).toBe(true);
+    expect(reloaded.hasSimulatedEntries()).toBe(true);
+  });
+});
+
+describe('Judge Fetch Transport Wire-Format Parsing (src/judge.ts)', () => {
+  it('parses markdown-fenced JSON judge verdicts and rejects malformed JSON across providers', async () => {
+    const input = {
+      rubricId: 'r1',
+      criteria: 'Must be accurate.',
+      inputContext: 'ORD-1',
+      outputText: 'Not found.',
+      threshold: 0.7,
+      model: 'gemini-2.5-flash',
+    };
+
+    const fenced = '```json\n{"passed": true, "score": 0.91, "rationale": "Grounded."}\n```';
+    const anthropicJudge = createFetchJudgeTransport({
+      provider: 'anthropic',
+      apiKey: 'sk-ant-fake',
+      fetchImpl: (async () =>
+        mockJsonResponse({
+          model: 'claude-sonnet-4-5',
+          content: [{ type: 'text', text: fenced }],
+          usage: { input_tokens: 50, output_tokens: 15 },
+        })) as typeof fetch,
+    });
+    const ok = await anthropicJudge(input);
+    expect(ok.passed).toBe(true);
+    expect(ok.score).toBeCloseTo(0.91, 2);
+
+    const geminiJudge = createFetchJudgeTransport({
+      provider: 'gemini',
+      apiKey: 'gm-fake',
+      fetchImpl: (async () =>
+        mockJsonResponse({
+          candidates: [{ content: { parts: [{ text: fenced }] } }],
+          usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 12 },
+        })) as typeof fetch,
+    });
+    expect((await geminiJudge(input)).passed).toBe(true);
+
+    const badJudge = createFetchJudgeTransport({
+      provider: 'openai',
+      apiKey: 'sk-fake',
+      fetchImpl: (async () =>
+        mockJsonResponse({
+          choices: [{ message: { content: 'not valid json {{{' } }],
+        })) as typeof fetch,
+    });
+    await expect(badJudge(input)).rejects.toThrow();
   });
 });

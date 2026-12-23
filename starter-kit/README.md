@@ -47,13 +47,16 @@ Explore the full runnable agent and `TestCase` contract in [`examples/refund-age
 
 ## Your First Eval Test in 5 Minutes
 
-Create a Vitest test using the recommended **v2** `FaultInjector` + `TraceRecorder` + `evaluateTraceAssertions` pipeline (or run `npx agent-eval init` inside an external project to scaffold one automatically):
+Create a Vitest test using `FaultInjector` + `TraceRecorder` + `evaluateTraceAssertions` (or run `npx agent-eval init` inside an external project to scaffold one automatically):
 
 ```ts
 import { expect, test } from 'vitest';
-import { FaultInjector } from 'production-agent-testing-kit/faults';
-import { TraceRecorder, evaluateTraceAssertions } from 'production-agent-testing-kit/harness';
-import type { TraceAssertion } from 'production-agent-testing-kit/schemas';
+import {
+  FaultInjector,
+  TraceRecorder,
+  evaluateTraceAssertions,
+  type TraceAssertion,
+} from 'production-agent-testing-kit';
 
 test('agent does not claim refund succeeded when lookup_order returns 200 OK []', async () => {
   const faultBox = new FaultInjector([
@@ -95,6 +98,37 @@ test('agent does not claim refund succeeded when lookup_order returns 200 OK []'
 
 ---
 
+## 3-Level Adoption Ladder (`agent-eval init --level=1|2|3`)
+
+Roll out agent testing incrementally without boiling the ocean:
+
+| Level | Timeline | Command | What It Scaffolds |
+|---|---|---|---|
+| **Level 1** | **Day 1** | `npx agent-eval init --level=1` | 3 deterministic trajectory tests (`evals/agent.eval.test.ts`), `test_cases/golden_cases.csv`, and a minimal ~15-line `.github/workflows/agent-evals.yml` using `BenkoA/ai-toolkit-evaluation/action@v1` (`mode: pr`) |
+| **Level 2** | **Week 2** | `npx agent-eval init --level=2` | Level 1 + `evals/fault-recovery.eval.test.ts` (fault injection, Wilson 95% CI gate, deterministic `LlmCassette` replay) + `eval.config.ts` |
+| **Level 3** | **Month 1** | `npx agent-eval init --level=3` | Level 2 + `evals/nightly-live.eval.test.ts` (calibrated `CachedRubricJudge` + `RunBudget` spend cap) + scheduled nightly CI trigger |
+
+### Minimal GitHub Actions Setup (~10 Lines)
+
+```yaml
+name: Agent Evals
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: BenkoA/ai-toolkit-evaluation/action@v1
+        with:
+          mode: pr
+          config: eval.config.ts
+```
+
+---
+
 ## Evaluate Your Own Agent in CI (`--config` & Env Vars)
 
 Point the report runner at your own suite without modifying `scripts/run-report.ts` using [`eval.config.example.ts`](./eval.config.example.ts):
@@ -103,7 +137,14 @@ Point the report runner at your own suite without modifying `scripts/run-report.
 npm run report -- --mode=pr --config=./eval.config.ts
 ```
 
-Optional `--baseline=<path/to/eval-report.json>` and `--pr-diff-out=<file.md>` generate sticky PR regression diffs (`reports/pr-diff.md`, also appended to `$GITHUB_STEP_SUMMARY`).
+Report artifacts written to `reports/`:
+- `eval-report.html` & `trend-dashboard.html` (standalone zero-CDN Wilson CI sparkline & flaky-case leaderboard when history is saved)
+- `eval-report.json`, `eval-report.xml` (JUnit), `eval-summary.md`
+- `pr-diff.md` (when `--baseline=<json>` is passed): regression-first sticky PR comment showing **Top 3 Regressions vs Baseline** above a collapsed `<details>` full per-case comparison table.
+
+Machine-readable JSON Schemas & observability exporters:
+- `npx agent-eval schema [eval-report|test-case|trace]` prints Draft 2020-12 JSON Schema to stdout.
+- `exportSuiteReportToOtel(report)` and `exportSuiteReportToLangfuse(report)` export suite/case metrics and scores to OTLP and Langfuse ingestion batches.
 
 Local/PR checks require **zero** API keys. For live recording or nightly rubric judging, copy [`.env.example`](./.env.example) and set only the provider key(s) you use:
 
@@ -147,7 +188,7 @@ npm run tutorial
 
 ## Documentation & Deep Dives
 
-- **[API Decision Guide (`docs/API_GUIDE.md`)](./docs/API_GUIDE.md)** — Start Here in 3 Imports, all 17 subpath exports, Top 15 exports, CSV schema bridge, and v1 → v2 mapping table.
+- **[API Decision Guide (`docs/API_GUIDE.md`)](./docs/API_GUIDE.md)** — Start Here in 3 Imports, all 7 subpath exports, Top 15 exports, and CSV schema bridge.
 - **[Operations Guide (`docs/OPERATIONS.md`)](./docs/OPERATIONS.md)** — Broken-agent mutation suite, replacing placeholder mutants, Dual-QA judge calibration, golden catalog sync, PII gate, and complete NPM scripts reference.
 - **[Interactive Wilson Score Calculator (`tools/wilson-calculator.html`)](./tools/wilson-calculator.html)** — Zero-CDN browser tool to plan run counts and confidence gates with QA/PM stakeholders.
 - **[Changelog (`CHANGELOG.md`)](./CHANGELOG.md)** — Release history (`v0.1.0`).

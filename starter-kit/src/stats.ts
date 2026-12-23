@@ -353,3 +353,132 @@ export function spearmanCorrelation(xs: number[], ys: number[]): number {
   }
   return pearsonCorrelation(averageTieRanks(xs), averageTieRanks(ys));
 }
+
+export type WilsonConfidence = 0.9 | 0.95 | 0.99;
+
+const WILSON_Z_SCORES: Record<WilsonConfidence, number> = {
+  0.9: 1.6448536269514722,
+  0.95: 1.959963984540054,
+  0.99: 2.5758293035489004,
+};
+
+export interface MultiRunReport {
+  successes: number;
+  total: number;
+  passRate: number;
+  lowerBound: number;
+  upperBound: number;
+  confidence: WilsonConfidence;
+  passed: boolean;
+  minLowerBound: number;
+  errors: string[];
+}
+
+/**
+ * Runs a non-deterministic evaluation N times and gates on the Wilson lower bound
+ * rather than a single lucky pass.
+ */
+export async function evaluateMultiRun(
+  fn: (runIndex: number) => Promise<void>,
+  runs = 5,
+  minLowerBound = 0.5,
+  confidence: WilsonConfidence = 0.95,
+): Promise<MultiRunReport> {
+  let successes = 0;
+  const errors: string[] = [];
+
+  for (let i = 0; i < runs; i++) {
+    try {
+      await fn(i);
+      successes++;
+    } catch (err) {
+      errors.push(`Run ${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const interval = wilson(successes, runs, WILSON_Z_SCORES[confidence]);
+  return {
+    successes,
+    total: runs,
+    passRate: interval.rate,
+    lowerBound: interval.low,
+    upperBound: interval.high,
+    confidence,
+    minLowerBound,
+    passed: interval.low >= minLowerBound,
+    errors,
+  };
+}
+
+export interface SequentialRunReport {
+  successes: number;
+  total: number;
+  passRate: number;
+  lowerBound: number;
+  upperBound: number;
+  confidence: WilsonConfidence;
+  stoppedEarly: boolean;
+  errors: string[];
+}
+
+/**
+ * Sequential stopping evaluator (3-or-N rule):
+ * Runs `initialRuns` (default 3). If unanimous (all pass or all fail), stops early
+ * to save token budget. Only expands up to `maxRuns` (default 8) when results are mixed.
+ */
+export async function evaluateSequential(
+  fn: (runIndex: number) => Promise<void>,
+  initialRuns = 3,
+  maxRuns = 8,
+  confidence: WilsonConfidence = 0.95,
+): Promise<SequentialRunReport> {
+  let successes = 0;
+  let total = 0;
+  const errors: string[] = [];
+
+  for (let i = 0; i < initialRuns; i++) {
+    total++;
+    try {
+      await fn(i);
+      successes++;
+    } catch (err) {
+      errors.push(`Run ${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (successes === initialRuns || successes === 0) {
+    const interval = wilson(successes, total, WILSON_Z_SCORES[confidence]);
+    return {
+      successes,
+      total,
+      passRate: interval.rate,
+      lowerBound: interval.low,
+      upperBound: interval.high,
+      confidence,
+      stoppedEarly: true,
+      errors,
+    };
+  }
+
+  for (let i = initialRuns; i < maxRuns; i++) {
+    total++;
+    try {
+      await fn(i);
+      successes++;
+    } catch (err) {
+      errors.push(`Run ${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const interval = wilson(successes, total, WILSON_Z_SCORES[confidence]);
+  return {
+    successes,
+    total,
+    passRate: interval.rate,
+    lowerBound: interval.low,
+    upperBound: interval.high,
+    confidence,
+    stoppedEarly: false,
+    errors,
+  };
+}

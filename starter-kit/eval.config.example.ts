@@ -5,9 +5,8 @@
  * and run:
  *   npm run report -- --config=eval.config.ts --enforce-gate
  */
-import { FaultInjector } from 'production-agent-testing-kit/faults';
-import { TraceRecorder, evaluateTraceAssertions } from 'production-agent-testing-kit/harness';
-import type { EvalCaseInput, EvalReportConfig } from 'production-agent-testing-kit/report';
+import { FaultInjector, TraceRecorder, evaluateTraceAssertions } from 'production-agent-testing-kit';
+import type { EvalCaseInput, EvalReportConfig } from 'production-agent-testing-kit/ci';
 
 async function runMyAgentEmptyLookupCase(): Promise<{ passed: boolean; failureReasons: string[] }> {
   const faultBox = new FaultInjector([

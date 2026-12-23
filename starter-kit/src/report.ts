@@ -1,6 +1,7 @@
 // report.ts: multi-format evaluation suite reporting (JSON, JUnit XML, HTML dashboard, Markdown summary).
 // Integrates stats.ts (wilson), compare.ts (releaseGate, triage, comparePaired), guardrails.ts (BudgetReport), and schemas.ts (Trace).
 
+import { z } from 'zod';
 import {
   comparePaired,
   releaseGate,
@@ -9,14 +10,18 @@ import {
   type CI,
   type CompareOptions,
   type Comparison,
-  type ProviderDriftReport,
   type TaskRuns,
   type Triage,
 } from './compare.js';
-import type { CuratedTestCase } from './curation-parser.js';
 import type { StratifiedMutationReport } from './external-mutations.js';
 import type { BudgetReport, LimitName, RunBudget } from './guardrails.js';
+import type {
+  BaselineComponentHashes,
+  ProviderDriftReport,
+  ResultsHistoryFile,
+} from './history-and-budgeting.js';
 import { isPlaceholderPricingModel } from './llm-replay.js';
+import type { CuratedTestCase } from './schemas.js';
 import {
   assignSplit,
   attributeFailure,
@@ -286,6 +291,33 @@ export type GoldenCaseRunner = (
   savedCostUsd?: number;
 }>;
 
+export interface EvalReportSuiteContext {
+  mode: 'pr' | 'nightly';
+  cwd: string;
+  absOutDir: string;
+  target: number;
+  budgetCapUsd?: number;
+  record: boolean;
+  changedOnly: boolean;
+  includeQuarantined: boolean;
+  requireRealEvidence: boolean;
+  history: ResultsHistoryFile;
+  goldenCaseRunner?: GoldenCaseRunner;
+  skipBuiltInMutations?: boolean;
+}
+
+export interface EvalReportSuiteResult {
+  suiteName?: string;
+  cases: EvalCaseInput[];
+  budgetCapUsd?: number;
+  modelsUsed?: string[];
+  calibrationSummary?: SuiteCalibrationSummary;
+  mutationSummary?: StratifiedMutationReport;
+  selectionSummary?: SuiteSelectionSummary;
+  baselineHashes?: BaselineComponentHashes;
+  qaHtmlPath?: string;
+}
+
 /**
  * User-supplied evaluation config loaded via `--config=<path>` (by `agent-eval report` or `scripts/run-report.ts`)
  * so teams can plug in their own agent and test suite without editing repository scripts.
@@ -295,6 +327,7 @@ export interface EvalReportConfig {
   mode?: 'pr' | 'nightly';
   outDir?: string;
   target?: number;
+  budgetCapUsd?: number;
   enforceGate?: boolean;
   /** When true, simulated or mixed runs fail the release gate. */
   requireRealEvidence?: boolean;
@@ -306,6 +339,10 @@ export interface EvalReportConfig {
   includeBuiltInCases?: boolean;
   /** Skip the built-in refund mutation suite (default: true when `cases` or `goldenCaseRunner` is provided). */
   skipBuiltInMutations?: boolean;
+  /** Optional custom suite execution hook for full control over case execution, history-aware budgeting, mutations, and calibration. */
+  runSuite?: (
+    context: EvalReportSuiteContext,
+  ) => Promise<EvalReportSuiteResult> | EvalReportSuiteResult;
 }
 
 export interface ReportRenderOptions {
@@ -777,5 +814,162 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
   };
 }
 
+const intervalZod = z.object({
+  p: z.number(),
+  low: z.number(),
+  high: z.number(),
+});
+
+const ciZod = z.object({
+  low: z.number(),
+  high: z.number(),
+});
+
+const tokenUsageZod = z.object({
+  input: z.number().int().nonnegative(),
+  output: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+});
+
+const latencyStatsZod = z.object({
+  mean: z.number().nonnegative(),
+  p50: z.number().nonnegative(),
+  p95: z.number().nonnegative(),
+  total: z.number().nonnegative(),
+});
+
+const failureLayerZod = z.enum([
+  'retrieval_context',
+  'tool_contract',
+  'trajectory_loop',
+  'model_truncation',
+  'guardrail_budget',
+  'rubric_or_prompt',
+]);
+
+const failureAttributionZod = z.object({
+  layer: failureLayerZod,
+  confidence: z.enum(['high', 'medium', 'low']),
+  evidence: z.string(),
+  remediation: z.string(),
+});
+
+const evalCaseReportZod = z.object({
+  id: z.string(),
+  title: z.string(),
+  priority: z.enum(['blocker', 'standard', 'exploratory']),
+  category: z.string(),
+  split: z.enum(['dev', 'heldout']),
+  tags: z.array(z.string()),
+  outcomes: z.array(z.boolean()),
+  passes: z.number().int().nonnegative(),
+  total: z.number().int().positive(),
+  passRate: z.number().min(0).max(1),
+  wilson: intervalZod,
+  passPowerK: z.object({
+    k: z.number().int().positive(),
+    plugin: z.number().min(0).max(1),
+    unbiased: z.number().min(0).max(1).nullable(),
+    passAtK: z.number().min(0).max(1),
+  }),
+  triage: z.enum(['pass', 'flaky', 'fail']),
+  triageLabel: z.enum(['consistent_pass', 'flaky', 'consistent_fail']),
+  stoppedEarly: z.boolean(),
+  simulatedRuns: z.number().int().nonnegative(),
+  realRuns: z.number().int().nonnegative(),
+  isSimulated: z.boolean(),
+  deterministicReplay: z.boolean(),
+  judgeCalls: z.number().int().nonnegative(),
+  simulatedJudgeCalls: z.number().int().nonnegative(),
+  tokens: tokenUsageZod,
+  costUsd: z.number().nonnegative(),
+  costPerRunUsd: z.number().nonnegative(),
+  cacheSavedUsd: z.number().nonnegative(),
+  latencyMs: latencyStatsZod,
+  budgetTrips: z.array(z.string()),
+  failureReasons: z.array(z.string()),
+  failureAttributions: z.array(failureAttributionZod),
+  primaryFailureLayer: failureLayerZod.optional(),
+});
+
+const evalSuiteReportZodSchema = z.object({
+  schemaVersion: z.literal(1),
+  suiteName: z.string(),
+  mode: z.enum(['pr', 'nightly', 'custom']),
+  generatedAt: z.string(),
+  evidenceMode: z.enum(['real', 'mixed', 'simulated']),
+  placeholderPricingNotice: z.string().optional(),
+  totals: z.object({
+    cases: z.number().int().nonnegative(),
+    runs: z.number().int().nonnegative(),
+    passes: z.number().int().nonnegative(),
+    failures: z.number().int().nonnegative(),
+    simulatedRuns: z.number().int().nonnegative(),
+    realRuns: z.number().int().nonnegative(),
+    judgeCalls: z.number().int().nonnegative(),
+    cheapJudgeCalls: z.number().int().nonnegative(),
+    strongJudgeCalls: z.number().int().nonnegative(),
+    simulatedJudgeCalls: z.number().int().nonnegative(),
+    skippedJudgeCalls: z.number().int().nonnegative(),
+    judgeCallsPerRun: z.number().nonnegative(),
+    placeholderPricingUsed: z.boolean(),
+    placeholderPricingModels: z.array(z.string()),
+    overallPassRate: z.number().min(0).max(1),
+    rawRunPassRate: z.number().min(0).max(1),
+    pooledWilson: intervalZod,
+    passPowerK: z.object({
+      k: z.number().int().positive(),
+      pluginMean: z.number().min(0).max(1),
+      unbiasedMean: z.number().min(0).max(1).nullable(),
+      passAtKMean: z.number().min(0).max(1),
+    }),
+    triageCounts: z.object({
+      consistentPass: z.number().int().nonnegative(),
+      flaky: z.number().int().nonnegative(),
+      consistentFail: z.number().int().nonnegative(),
+    }),
+    tokens: tokenUsageZod,
+    costUsd: z.number().nonnegative(),
+    costPerRunUsd: z.number().nonnegative(),
+    cacheSavedUsd: z.number().nonnegative(),
+    budgetCapUsd: z.number().nonnegative().optional(),
+    budgetTrips: z.array(z.object({ caseId: z.string(), limit: z.string() })),
+    latencyMs: latencyStatsZod,
+  }),
+  gate: z.object({
+    verdict: z.enum(['SHIP', 'BLOCK']),
+    passed: z.boolean(),
+    target: z.number().min(0).max(1),
+    suiteRate: z.number().min(0).max(1),
+    suiteCi: ciZod,
+    pooledWilson: intervalZod,
+    blockerCases: z.number().int().nonnegative(),
+    blockerFailures: z.array(z.string()),
+    reasons: z.array(z.string()),
+  }),
+  cases: z.array(evalCaseReportZod),
+  baselineComparison: z.record(z.string(), z.unknown()).optional(),
+  splitSummary: z.record(z.string(), z.unknown()).optional(),
+  judgeSummary: z.record(z.string(), z.unknown()).optional(),
+  calibrationSummary: z.record(z.string(), z.unknown()).optional(),
+  mutationSummary: z.record(z.string(), z.unknown()).optional(),
+  selectionSummary: z.record(z.string(), z.unknown()).optional(),
+  driftSummary: z.record(z.string(), z.unknown()).optional(),
+  failureAttributionSummary: z.object({
+    totalFailedRuns: z.number().int().nonnegative(),
+    byLayer: z.record(z.string(), z.number().int().nonnegative()),
+    dominantLayer: failureLayerZod.nullable(),
+    topRemediation: z.string().nullable(),
+  }),
+});
+
+/** Exports the machine-readable JSON Schema (Draft 2020-12) for `EvalSuiteReport` (`schemaVersion: 1`). */
+export function exportEvalReportJsonSchema(): Record<string, unknown> {
+  return {
+    $id: 'https://production-agent-testing-kit.dev/schemas/eval-report.v1.schema.json',
+    title: 'EvalSuiteReport',
+    ...(z.toJSONSchema(evalSuiteReportZodSchema) as Record<string, unknown>),
+  };
+}
 
 export * from './report-renderers.js';

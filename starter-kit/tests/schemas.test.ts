@@ -1,6 +1,8 @@
-import { test } from "vitest";
+import { expect, test } from "vitest";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   CSV_COLUMNS,
   summarizeTrace,
@@ -10,12 +12,13 @@ import {
   validateGraderIndependence,
   validateSuite,
   validateTestCase,
+  validateTestCaseWarnings,
   validateTrace,
   type CsvRow,
   type TestCase,
   type Trace,
 } from "../src/schemas.js";
-import { loadCuratedCases } from "../src/curation-parser.js";
+import { loadCuratedCases } from "../src/pipeline.js";
 
 const load = <T>(f: string): T => JSON.parse(readFileSync(new URL(`../test_cases/examples/${f}`, import.meta.url), "utf8"));
 const fresh = () => load<TestCase>("refund-timeout-001.testcase.json");
@@ -215,3 +218,65 @@ test("Golden CSV bridge: converts 10-column golden_cases.csv rows and auto-detec
   assert.equal(from14.testCase.id, "expert-001");
   assert.equal(from14.testCase.turns.length, 2);
 });
+
+const examplesDirForV2 = fileURLToPath(new URL("../test_cases/examples", import.meta.url));
+const loadExample = <T>(f: string): T => JSON.parse(readFileSync(join(examplesDirForV2, f), "utf8"));
+
+  test("4. schemas: validateTestCase has no advisory note pollution and rejects invalid runtime enums/dates", () => {
+    const tc = loadExample<TestCase>("refund-timeout-001.testcase.json");
+    tc.status = "quarantined";
+    tc.scoring.onFail = "block_release";
+    expect(validateTestCase(tc)).toEqual([]);
+    expect(validateTestCaseWarnings(tc)).toHaveLength(1);
+
+    const badEnum = structuredClone(tc);
+    (badEnum as unknown as { priority: string }).priority = "urgent";
+    (badEnum as unknown as { split: string }).split = "train";
+    const errs = validateTestCase(badEnum).join("\n");
+    expect(errs).toMatch(/invalid priority/);
+    expect(errs).toMatch(/invalid split/);
+
+    const badTrace = loadExample<Trace>("refund-timeout-001.trace.json");
+    badTrace.startedAt = "not-an-iso-date";
+    expect(validateTrace(badTrace).join("\n")).toMatch(/not a valid ISO timestamp/);
+    expect(Number.isNaN(summarizeTrace(badTrace).durationMs)).toBe(false);
+  });
+
+  test("exports machine-readable JSON Schemas for TestCase, Trace, and EvalSuiteReport", async () => {
+    const schemasEntry = await import("../src/entries/schemas.js");
+    const ciEntry = await import("../src/entries/ci.js");
+
+    const tcSchema = schemasEntry.exportTestCaseJsonSchema();
+    expect(tcSchema.title).toBe("TestCase");
+    expect(tcSchema.$id).toBe("https://production-agent-testing-kit.dev/schemas/test-case.v1.schema.json");
+    expect(tcSchema.type).toBe("object");
+    expect(tcSchema.properties).toMatchObject({
+      schemaVersion: { const: 1 },
+      id: { type: "string" },
+      turns: { type: "array" },
+      expect: { type: "object" },
+    });
+
+    const traceSchema = schemasEntry.exportTraceJsonSchema();
+    expect(traceSchema.title).toBe("Trace");
+    expect(traceSchema.$id).toBe("https://production-agent-testing-kit.dev/schemas/trace.v1.schema.json");
+    expect(traceSchema.type).toBe("object");
+    expect(traceSchema.properties).toMatchObject({
+      schemaVersion: { const: 1 },
+      traceId: { type: "string" },
+      events: { type: "array" },
+      outcome: { type: "object" },
+    });
+
+    const reportSchema = ciEntry.exportEvalReportJsonSchema();
+    expect(reportSchema.title).toBe("EvalSuiteReport");
+    expect(reportSchema.$id).toBe("https://production-agent-testing-kit.dev/schemas/eval-report.v1.schema.json");
+    expect(reportSchema.type).toBe("object");
+    expect(reportSchema.properties).toMatchObject({
+      schemaVersion: { const: 1 },
+      suiteName: { type: "string" },
+      totals: { type: "object" },
+      gate: { type: "object" },
+      cases: { type: "array" },
+    });
+  });

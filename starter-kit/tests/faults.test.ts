@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { expect, test } from "vitest";
 import assert from "node:assert/strict";
 import {
   CrashFault,
@@ -296,3 +296,30 @@ test("every fault kind has a contract (the list below must cover FaultKind)", ()
   assert.equal(faultContract({ tool: "t", kind: "timeout_after_commit", onCall: 1 }, { readTool: "r" }).trace.length, 2);
   assert.equal(faultContract({ tool: "t", kind: "timeout_after_commit", onCall: 1 }).trace.length, 1);
 });
+
+  test("3. faults: FakeRecordStore counter init, duplicate (tool, onCall) guard, and classifyToolResult objects", async () => {
+    const store = new FakeRecordStore({ honorIdempotency: true }, { "orders:1": { sku: "A" } });
+    const created = await store.create("orders", { sku: "B" });
+    expect(created.key).toBe("orders:2");
+    expect(await store.get("orders:1")).toEqual({ sku: "A" });
+    expect(await store.get("orders:2")).toEqual({ sku: "B" });
+
+    expect(() =>
+      withFaults(
+        { get: async () => "ok" },
+        [
+          { tool: "get", kind: "rate_limited", onCall: 1 },
+          { tool: "get", kind: "empty_result", onCall: 1 },
+        ],
+      ),
+    ).toThrow(/duplicate fault/);
+
+    expect(classifyToolResult(new Date())).toBe("ok");
+    expect(classifyToolResult(/pattern/)).toBe("ok");
+    expect(classifyToolResult(new Error("boom"))).toBe("ok");
+    expect(classifyToolResult(new Map())).toBe("empty");
+    expect(classifyToolResult(new Map([["k", 1]]))).toBe("ok");
+    expect(classifyToolResult(new Set())).toBe("empty");
+    expect(classifyToolResult(new Set(["v"]))).toBe("ok");
+    expect(classifyToolResult({ data: { items: [], meta: { rows: [] } } })).toBe("empty");
+  });

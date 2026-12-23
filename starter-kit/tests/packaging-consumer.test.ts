@@ -76,8 +76,22 @@ describe('Clean-Room Consumer Packaging Test (npm pack -> isolated install)', ()
     });
     expect(initOut).toContain('evals/agent.eval.test.ts');
 
-    // 3. Copy shipped eval.config.example.ts and verify strict tsc + agent-eval report
+    // 3. Copy shipped eval.config.example.ts + verify all 7 subpath exports under strict tsc + agent-eval report
     cpSync(join(pkgDest, 'eval.config.example.ts'), join(consumerDir, 'eval.config.ts'));
+    writeFileSync(
+      join(consumerDir, 'evals/subpaths.check.ts'),
+      [
+        "import { TraceRecorder, FaultInjector, wilson } from 'production-agent-testing-kit';",
+        "import { SCHEMA_VERSION, validateTrace } from 'production-agent-testing-kit/schemas';",
+        "import { FakeRecordStore, withFaults } from 'production-agent-testing-kit/faults';",
+        "import { evaluateSequential, releaseGate } from 'production-agent-testing-kit/stats';",
+        "import { CachedRubricJudge, evaluateRagAssertions } from 'production-agent-testing-kit/grading';",
+        "import { fromOtelTrace, runSimulatedDialogue } from 'production-agent-testing-kit/integrations';",
+        "import { buildSuiteReport, scanFixtureDirectoriesForPii } from 'production-agent-testing-kit/ci';",
+        'export const _verify = [TraceRecorder, FaultInjector, wilson, SCHEMA_VERSION, validateTrace, FakeRecordStore, withFaults, evaluateSequential, releaseGate, CachedRubricJudge, evaluateRagAssertions, fromOtelTrace, runSimulatedDialogue, buildSuiteReport, scanFixtureDirectoriesForPii];',
+      ].join('\n'),
+      'utf8',
+    );
     writeFileSync(
       join(consumerDir, 'tsconfig.json'),
       JSON.stringify({

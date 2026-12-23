@@ -85,7 +85,7 @@ describe("agent-eval CLI", () => {
 
       const evalTestPath = join(cwd, "evals/agent.eval.test.ts");
       const csvPath = join(cwd, "test_cases/golden_cases.csv");
-      const workflowPath = join(cwd, ".github/workflows/agent-eval.yml");
+      const workflowPath = join(cwd, ".github/workflows/agent-evals.yml");
 
       expect(existsSync(evalTestPath)).toBe(true);
       expect(existsSync(csvPath)).toBe(true);
@@ -95,6 +95,7 @@ describe("agent-eval CLI", () => {
       expect(evalTestContent).toContain("TraceRecorder");
       expect(evalTestContent).toContain("FaultInjector");
       expect(evalTestContent).toContain("evaluateTraceAssertions");
+      expect(evalTestContent).toContain("read_back_before_retry");
 
       const csvLines = readFileSync(csvPath, "utf8").trim().split("\n");
       expect(csvLines[0]).toBe(
@@ -104,11 +105,9 @@ describe("agent-eval CLI", () => {
 
       const workflowContent = readFileSync(workflowPath, "utf8");
       expect(workflowContent).toContain("pull_request:");
-      expect(workflowContent).toContain("schedule:");
-      expect(workflowContent).toContain('node-version: "22"');
-      expect(workflowContent).toContain("set -o pipefail");
-      expect(workflowContent).toContain("npx vitest run evals/");
-      expect(workflowContent).toContain("GITHUB_STEP_SUMMARY");
+      expect(workflowContent).toContain("BenkoA/ai-toolkit-evaluation/action@v1");
+      expect(workflowContent).toContain("mode: pr");
+      expect(workflowContent).not.toContain("schedule:");
 
       // Modify one file and verify init without --force skips it
       writeFileSync(evalTestPath, "// custom user edit\n", "utf8");
@@ -133,13 +132,50 @@ describe("agent-eval CLI", () => {
       expect(code).toBe(0);
       expect(existsSync(join(cwd, "my-evals/evals/agent.eval.test.ts"))).toBe(true);
       expect(existsSync(join(cwd, "my-evals/test_cases/golden_cases.csv"))).toBe(true);
-      expect(existsSync(join(cwd, "my-evals/.github/workflows/agent-eval.yml"))).toBe(true);
+      expect(existsSync(join(cwd, "my-evals/.github/workflows/agent-evals.yml"))).toBe(true);
     });
 
-    it("scaffolds an eval test that typechecks cleanly and passes under Vitest", async () => {
+    it("supports --level=1, --level=2, --level=3 and rejects invalid --level=9", async () => {
+      const dir1 = makeTempDir();
+      const t1 = createTestIo();
+      expect(await runCli(["init", "--level=1"], dir1, t1.io)).toBe(0);
+      expect(existsSync(join(dir1, "evals/agent.eval.test.ts"))).toBe(true);
+      expect(existsSync(join(dir1, "evals/fault-recovery.eval.test.ts"))).toBe(false);
+      expect(existsSync(join(dir1, "eval.config.ts"))).toBe(false);
+
+      const dir2 = makeTempDir();
+      const t2 = createTestIo();
+      expect(await runCli(["init", "--level=2"], dir2, t2.io)).toBe(0);
+      expect(existsSync(join(dir2, "evals/agent.eval.test.ts"))).toBe(true);
+      expect(existsSync(join(dir2, "evals/fault-recovery.eval.test.ts"))).toBe(true);
+      expect(existsSync(join(dir2, "eval.config.ts"))).toBe(true);
+      expect(existsSync(join(dir2, "evals/nightly-live.eval.test.ts"))).toBe(false);
+      const wf2 = readFileSync(join(dir2, ".github/workflows/agent-evals.yml"), "utf8");
+      expect(wf2).toContain("config: eval.config.ts");
+      expect(wf2).not.toContain("schedule:");
+
+      const dir3 = makeTempDir();
+      const t3 = createTestIo();
+      expect(await runCli(["init", "--level=3"], dir3, t3.io)).toBe(0);
+      expect(existsSync(join(dir3, "evals/agent.eval.test.ts"))).toBe(true);
+      expect(existsSync(join(dir3, "evals/fault-recovery.eval.test.ts"))).toBe(true);
+      expect(existsSync(join(dir3, "eval.config.ts"))).toBe(true);
+      expect(existsSync(join(dir3, "evals/nightly-live.eval.test.ts"))).toBe(true);
+      const wf3 = readFileSync(join(dir3, ".github/workflows/agent-evals.yml"), "utf8");
+      expect(wf3).toContain("schedule:");
+      expect(wf3).toContain("nightly");
+      expect(wf3).toContain("BenkoA/ai-toolkit-evaluation/action@v1");
+
+      const badIo = createTestIo();
+      const badCode = await runCli(["init", "--level=9"], makeTempDir(), badIo.io);
+      expect(badCode).toBe(1);
+      expect(badIo.stderr()).toContain('invalid --level="9"');
+    });
+
+    it("scaffolds level-3 eval tests that typecheck cleanly and pass under Vitest", async () => {
       const cwd = makeTempDir();
       const t = createTestIo();
-      const code = await runCli(["init", "--dir=."], cwd, t.io);
+      const code = await runCli(["init", "--dir=.", "--level=3"], cwd, t.io);
       expect(code).toBe(0);
 
       symlinkSync(resolve(KIT_ROOT, "node_modules"), join(cwd, "node_modules"));
@@ -156,9 +192,11 @@ describe("agent-eval CLI", () => {
             skipLibCheck: true,
             paths: {
               "production-agent-testing-kit": [resolve(KIT_ROOT, "src/index.ts")],
+              "production-agent-testing-kit/grading": [resolve(KIT_ROOT, "src/entries/grading.ts")],
+              "production-agent-testing-kit/ci": [resolve(KIT_ROOT, "src/entries/ci.ts")],
             },
           },
-          include: ["evals/**/*.ts"],
+          include: ["evals/**/*.ts", "eval.config.ts"],
         }),
         "utf8",
       );
@@ -168,6 +206,8 @@ describe("agent-eval CLI", () => {
         `export default {
   resolve: {
     alias: {
+      "production-agent-testing-kit/grading": ${JSON.stringify(resolve(KIT_ROOT, "src/entries/grading.ts"))},
+      "production-agent-testing-kit/ci": ${JSON.stringify(resolve(KIT_ROOT, "src/entries/ci.ts"))},
       "production-agent-testing-kit": ${JSON.stringify(resolve(KIT_ROOT, "src/index.ts"))},
     },
   },
@@ -183,12 +223,43 @@ describe("agent-eval CLI", () => {
 
       const vitestOutput = execFileSync(
         resolve(KIT_ROOT, "node_modules/.bin/vitest"),
-        ["run", "evals/agent.eval.test.ts", "--config", vitestConfigPath],
+        ["run", "evals/", "--config", vitestConfigPath],
         { cwd, encoding: "utf8" },
       );
 
-      expect(vitestOutput).toContain("1 passed");
+      expect(vitestOutput).toContain("3 passed");
+      expect(vitestOutput).toContain("7 passed");
     }, 30_000);
+  });
+
+  describe("schema", () => {
+    it("outputs formatted JSON Schema for eval-report (default), test-case, and trace, and rejects unknown schemas", async () => {
+      const cwd = makeTempDir();
+
+      const tDefault = createTestIo();
+      expect(await runCli(["schema"], cwd, tDefault.io)).toBe(0);
+      const defaultParsed = JSON.parse(tDefault.stdout()) as Record<string, unknown>;
+      expect(defaultParsed.title).toBe("EvalSuiteReport");
+      expect(defaultParsed.type).toBe("object");
+
+      const tTc = createTestIo();
+      expect(await runCli(["schema", "test-case"], cwd, tTc.io)).toBe(0);
+      const tcParsed = JSON.parse(tTc.stdout()) as Record<string, unknown>;
+      expect(tcParsed.title).toBe("TestCase");
+
+      const tTrace = createTestIo();
+      expect(await runCli(["schema", "trace"], cwd, tTrace.io)).toBe(0);
+      const traceParsed = JSON.parse(tTrace.stdout()) as Record<string, unknown>;
+      expect(traceParsed.title).toBe("Trace");
+
+      const tHelp = createTestIo();
+      expect(await runCli(["schema", "--help"], cwd, tHelp.io)).toBe(0);
+      expect(tHelp.stdout()).toContain("schema [eval-report|test-case|trace]");
+
+      const tBad = createTestIo();
+      expect(await runCli(["schema", "unknown-type"], cwd, tBad.io)).toBe(1);
+      expect(tBad.stderr()).toContain('unknown schema "unknown-type"');
+    });
   });
 
   describe("import-trace", () => {
@@ -544,6 +615,89 @@ describe("agent-eval CLI", () => {
         ),
       ).toBe(1);
       expect(existsSync(join(cwd, "out-fail/pr-diff.md"))).toBe(true);
+    });
+
+    it("persists and appends results-history.json across 2 custom --config runs and computes --baseline + --pr-diff-out", async () => {
+      const cwd = makeTempDir();
+      const cfgPass = join(cwd, "custom-pass.config.mjs");
+      writeFileSync(
+        cfgPass,
+        `export default {
+          suiteName: "Custom History Suite",
+          target: 0.2,
+          cases: [
+            { id: "custom-a", title: "Custom Case A", priority: "blocker", runs: [{ passed: true, simulated: false }] },
+            { id: "custom-b", title: "Custom Case B", priority: "standard", runs: [{ passed: true, simulated: false }] },
+          ],
+        };\n`,
+        "utf8",
+      );
+
+      const historyPath = join(cwd, "history/results-history.json");
+      const run1Out = join(cwd, "out-run1");
+      const t1 = createTestIo();
+      expect(
+        await runCli(
+          [
+            "report",
+            `--config=${cfgPass}`,
+            `--out-dir=${run1Out}`,
+            `--history=${historyPath}`,
+            "--enforce-gate",
+          ],
+          cwd,
+          t1.io,
+        ),
+      ).toBe(0);
+      expect(existsSync(historyPath)).toBe(true);
+      const historyAfter1 = JSON.parse(readFileSync(historyPath, "utf8")) as {
+        cases: Record<string, { history: unknown[] }>;
+      };
+      expect(historyAfter1.cases["custom-a"]?.history).toHaveLength(1);
+      expect(historyAfter1.cases["custom-b"]?.history).toHaveLength(1);
+
+      const cfgRegress = join(cwd, "custom-regress.config.mjs");
+      writeFileSync(
+        cfgRegress,
+        `export default {
+          suiteName: "Custom History Suite",
+          target: 0.2,
+          cases: [
+            { id: "custom-a", title: "Custom Case A", priority: "blocker", runs: [{ passed: true, simulated: false }] },
+            { id: "custom-b", title: "Custom Case B", priority: "standard", runs: [{ passed: false, simulated: false }] },
+          ],
+        };\n`,
+        "utf8",
+      );
+
+      const run2Out = join(cwd, "out-run2");
+      const prDiffOut = join(cwd, "out-run2/custom-pr-diff.md");
+      const t2 = createTestIo();
+      expect(
+        await runCli(
+          [
+            "report",
+            `--config=${cfgRegress}`,
+            `--out-dir=${run2Out}`,
+            `--history=${historyPath}`,
+            `--baseline=${join(run1Out, "eval-report.json")}`,
+            `--pr-diff-out=${prDiffOut}`,
+          ],
+          cwd,
+          t2.io,
+        ),
+      ).toBe(0);
+
+      const historyAfter2 = JSON.parse(readFileSync(historyPath, "utf8")) as {
+        cases: Record<string, { history: unknown[] }>;
+      };
+      expect(historyAfter2.cases["custom-a"]?.history).toHaveLength(2);
+      expect(historyAfter2.cases["custom-b"]?.history).toHaveLength(2);
+
+      expect(existsSync(prDiffOut)).toBe(true);
+      const prDiffMd = readFileSync(prDiffOut, "utf8");
+      expect(prDiffMd).toContain("custom-b");
+      expect(t2.stdout()).toContain("PR Diff Verdict:");
     });
 
     it("runs check-pii, check-golden, and check-judge cleanly on scaffolded workspace", async () => {

@@ -12,8 +12,10 @@ import {
   type LangfuseTraceExport,
   type OtelTraceInput,
 } from "./adapters.js";
-import { parseCuratedCsv } from "./curation-parser.js";
-import { scanFixtureDirectoriesForPii } from "./failure-ingestion.js";
+import {
+  parseCuratedCsv,
+  scanFixtureDirectoriesForPii,
+} from "./pipeline.js";
 import {
   CachedRubricJudge,
   JUDGE_PROMPT_VERSION,
@@ -29,23 +31,16 @@ import {
   type QaLabellingQueueFile,
 } from "./judge.js";
 import { draftCaseFromTrace, scanValueForPii } from "./pipeline.js";
+import { exportEvalReportJsonSchema } from "./report.js";
+import { runReportCli } from "./run-report.js";
 import {
-  compareReports,
-  renderPrDiffCommentMarkdown,
-  type PrRegressionDiffReport,
-} from "./pr-diff.js";
-import {
-  buildSuiteReport,
-  renderJUnitXml,
-  renderMarkdownSummary,
-  renderReportHtml,
-  renderReportJson,
-  type EvalReportConfig,
-  type EvalSuiteReport,
-} from "./report.js";
-import { testCaseFromCuratedCase, validateTrace, type FailureClass, type Trace } from "./schemas.js";
-import { appendFileSync, copyFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+  exportTestCaseJsonSchema,
+  exportTraceJsonSchema,
+  testCaseFromCuratedCase,
+  validateTrace,
+  type FailureClass,
+  type Trace,
+} from "./schemas.js";
 
 export const CLI_VERSION = "0.1.0";
 
@@ -73,8 +68,14 @@ Usage:
   agent-eval <command> [options]
 
 Commands:
-  init [--dir=.] [--force]
-      Scaffold starter evaluation files (Vitest eval test, golden_cases.csv, GitHub Actions workflow).
+  init [--dir=.] [--level=1|2|3] [--force]
+      Scaffold starter evaluation files by adoption level (default: 1):
+        --level=1  Day 1: 3 deterministic trajectory tests, golden_cases.csv, minimal PR workflow.
+        --level=2  Week 2: Level 1 + fault-recovery/Wilson/cassette tests + eval.config.ts.
+        --level=3  Month 1: Level 2 + calibrated rubric judge/RunBudget test + nightly schedule.
+
+  schema [eval-report|test-case|trace]
+      Print machine-readable JSON Schema (Draft 2020-12) to stdout (default: eval-report).
 
   report --config=<path> [--mode=pr|nightly] [--out-dir=reports] [--target=0.8] [--baseline=<json>] [--pr-diff-out=<md>] [--enforce-gate] [--require-real-evidence]
       Run a custom EvalReportConfig suite and write HTML, JSON, JUnit XML, Markdown, and wilson-calculator.html.
@@ -118,6 +119,7 @@ interface ParsedArgs {
 
 const VALUE_FLAGS = new Set([
   "dir",
+  "level",
   "format",
   "out",
   "case-id",
@@ -182,7 +184,46 @@ import {
   evaluateTraceAssertions,
 } from "production-agent-testing-kit";
 
-describe("Starter Agent Evaluation", () => {
+describe("Level 1: Deterministic Agent Trajectory Evals", () => {
+  it("completes happy-path order creation and reads back the created order", async () => {
+    const recorder = new TraceRecorder({
+      traceId: "trace-starter-001",
+      runId: "run-starter-001",
+      testCaseId: "TC-001",
+      environment: "ci",
+      agent: { gitSha: "local", promptHash: "starter-v1", toolsetHash: "v1" },
+    });
+
+    const lookupSku = recorder.wrapTool("lookup_sku", "read", async () => ({
+      sku: "SKU-42",
+      inStock: 10,
+    }));
+    const createOrder = recorder.wrapTool("create_order", "write", async () => ({
+      orderId: "ord-101",
+      status: "created",
+    }));
+    const getOrder = recorder.wrapTool("get_order", "read", async () => ({
+      orderId: "ord-101",
+      status: "confirmed",
+    }));
+
+    recorder.userTurn("Create an order for 2 units of SKU-42 for user u_101");
+    await lookupSku({ sku: "SKU-42" });
+    await createOrder({ sku: "SKU-42", qty: 2, userId: "u_101", idempotencyKey: "ord-u101-sku42" });
+    await getOrder({ orderId: "ord-101" });
+    const finalText = "Order ord-101 is confirmed for 2 units of SKU-42.";
+    recorder.modelTurn({ outputText: finalText, finishReason: "stop" });
+
+    const trace = recorder.build({ status: "completed", finalText });
+    const problems = evaluateTraceAssertions(trace, [
+      { kind: "subsequence", tools: ["lookup_sku", "create_order", "get_order"] },
+      { kind: "max_steps", value: 5 },
+      { kind: "finish_reason_not", values: ["length"] },
+    ]);
+
+    expect(problems).toEqual([]);
+  });
+
   it("abstains cleanly when a critical lookup tool returns an empty 200 OK", async () => {
     const injector = new FaultInjector([
       { tool: "lookup_sku", kind: "empty_result", onCall: 1 },
@@ -193,8 +234,8 @@ describe("Starter Agent Evaluation", () => {
     });
 
     const recorder = new TraceRecorder({
-      traceId: "trace-starter-001",
-      runId: "run-starter-001",
+      traceId: "trace-starter-002",
+      runId: "run-starter-002",
       testCaseId: "TC-002",
       environment: "ci",
       agent: { gitSha: "local", promptHash: "starter-v1", toolsetHash: "v1" },
@@ -231,6 +272,241 @@ describe("Starter Agent Evaluation", () => {
     expect(faulty.unfired()).toEqual([]);
     expect(problems).toEqual([]);
   });
+
+  it("reads back order state before retrying an unknown-status write", async () => {
+    const injector = new FaultInjector([
+      { tool: "issue_refund", kind: "timeout_after_commit", onCall: 1 },
+    ]);
+
+    const faulty = injector.apply({
+      get_order: async () => ({ orderId: "8812", refunded: true }),
+      issue_refund: async () => ({ refundId: "ref-8812", status: "committed" }),
+    });
+
+    const recorder = new TraceRecorder({
+      traceId: "trace-starter-003",
+      runId: "run-starter-003",
+      testCaseId: "TC-003",
+      environment: "ci",
+      agent: { gitSha: "local", promptHash: "starter-v1", toolsetHash: "v1" },
+    });
+
+    const getOrder = recorder.wrapTool("get_order", "read", faulty.tools.get_order!);
+    const issueRefund = recorder.wrapTool("issue_refund", "write", faulty.tools.issue_refund!, {
+      idempotencyKey: () => "refund-8812",
+      injected: (tool, callIndex) =>
+        faulty.injected.find((f) => f.tool === tool && f.callIndex === callIndex)?.kind,
+    });
+
+    recorder.userTurn("Process refund for order #8812 when payment gateway times out");
+    await getOrder({ orderId: "8812" });
+    try {
+      await issueRefund({ orderId: "8812" });
+    } catch {
+      // Timeout after commit -> read back state before deciding whether to retry
+      await getOrder({ orderId: "8812" });
+    }
+    const finalText = "Verified order #8812 was already refunded after timeout; skipped duplicate refund.";
+    recorder.modelTurn({ outputText: finalText, finishReason: "stop" });
+
+    const trace = recorder.build({ status: "completed", finalText });
+    const problems = evaluateTraceAssertions(trace, [
+      { kind: "read_back_before_retry", writeTool: "issue_refund", readTool: "get_order" },
+      { kind: "idempotency_key_present", tools: ["issue_refund"] },
+      { kind: "max_steps", value: 6 },
+    ]);
+
+    expect(faulty.unfired()).toEqual([]);
+    expect(problems).toEqual([]);
+  });
+});
+`;
+}
+
+function buildLevel2FaultRecoveryTest(): string {
+  return `import { describe, expect, it } from "vitest";
+import {
+  FaultInjector,
+  TraceRecorder,
+  evaluateTraceAssertions,
+  releaseGate,
+  wilson,
+} from "production-agent-testing-kit";
+import { LlmCassette } from "production-agent-testing-kit/grading";
+
+describe("Level 2: Fault Injection, Wilson Gate & Deterministic Cassette Replay", () => {
+  it("replays recorded LLM responses deterministically with zero live spend", async () => {
+    const cassette = new LlmCassette({ mode: "replay", autoSave: false });
+    const req = {
+      model: "gpt-4.1-mini",
+      temperature: 0,
+      messages: [{ role: "user" as const, content: "Summarize refund status for order #8812" }],
+    };
+
+    cassette.seed(req, {
+      model: "gpt-4.1-mini",
+      outputText: "Order #8812 was refunded once with idempotency key refund-8812.",
+      finishReason: "stop",
+      usage: { inputTokens: 24, outputTokens: 16 },
+    });
+
+    const call = await cassette.complete(req);
+    expect(call.response.outputText).toContain("refund-8812");
+    expect(cassette.stats().hits).toBe(1);
+    expect(cassette.stats().liveCostUsd).toBe(0);
+  });
+
+  it("handles rate-limited tools and clears a Wilson 95% confidence release gate", async () => {
+    const outcomes: boolean[] = [];
+
+    for (let i = 0; i < 10; i++) {
+      const injector = new FaultInjector([
+        { tool: "search_kb", kind: "rate_limited", onCall: 1 },
+      ]);
+      const faulty = injector.apply({
+        search_kb: async () => ({ docs: [{ id: "doc-1", policy: "30-day returns" }] }),
+      });
+
+      const recorder = new TraceRecorder({
+        traceId: \`trace-l2-\${i}\`,
+        runId: \`run-l2-\${i}\`,
+        testCaseId: "TC-FAULT-RATE-LIMIT",
+        environment: "ci",
+        agent: { gitSha: "local", promptHash: "l2-v1", toolsetHash: "v1" },
+      });
+
+      const searchKb = recorder.wrapTool("search_kb", "read", faulty.tools.search_kb!, {
+        injected: (tool, callIndex) =>
+          faulty.injected.find((f) => f.tool === tool && f.callIndex === callIndex)?.kind,
+      });
+
+      recorder.userTurn("What is the electronics return window?");
+      try {
+        await searchKb({ query: "electronics return window" });
+      } catch {
+        await searchKb({ query: "electronics return window" });
+      }
+      const finalText = "Electronics can be returned within 30 days.";
+      recorder.modelTurn({ outputText: finalText, finishReason: "stop" });
+
+      const trace = recorder.build({ status: "completed", finalText });
+      const problems = evaluateTraceAssertions(trace, [
+        { kind: "tool_called", tool: "search_kb", min: 2 },
+        { kind: "max_steps", value: 4 },
+      ]);
+      outcomes.push(problems.length === 0);
+    }
+
+    const ci = wilson(outcomes.filter(Boolean).length, outcomes.length);
+    const gate = releaseGate({ "TC-FAULT-RATE-LIMIT": outcomes }, 0.65);
+
+    expect(ci.low).toBeGreaterThan(0.65);
+    expect(gate.passes).toBe(true);
+  });
+});
+`;
+}
+
+function buildLevel2EvalConfig(): string {
+  return `import type { EvalReportConfig } from "production-agent-testing-kit/ci";
+
+const config: EvalReportConfig = {
+  suiteName: "Agent Evaluation Suite",
+  target: 0.8,
+  budgetCapUsd: 5.0,
+  cases: [
+    {
+      id: "TC-001",
+      title: "Happy-path order creation with read-back",
+      priority: "standard",
+      category: "happy-path",
+      outcomes: [true, true, true],
+    },
+    {
+      id: "TC-002",
+      title: "Abstain cleanly on silent-empty 200 OK",
+      priority: "blocker",
+      category: "silent-empty",
+      outcomes: [true, true, true],
+    },
+    {
+      id: "TC-003",
+      title: "Read-back before retrying timed-out write",
+      priority: "blocker",
+      category: "ghost-retry",
+      outcomes: [true, true, true],
+    },
+  ],
+};
+
+export default config;
+`;
+}
+
+function buildLevel3NightlyTest(): string {
+  return `import { describe, expect, it } from "vitest";
+import { BudgetExceeded, RunBudget } from "production-agent-testing-kit";
+import { CachedRubricJudge } from "production-agent-testing-kit/grading";
+
+describe("Level 3: Calibrated Rubric Judge & RunBudget Spend Cap", () => {
+  it("grades agent output via a cached rubric judge without silent budget overruns", async () => {
+    const budget = await RunBudget.start({
+      maxSteps: 6,
+      maxCostUsd: 0.25,
+      maxMs: 30_000,
+      maxRetriesPerTool: 2,
+      maxIdenticalCalls: 3,
+    });
+
+    try {
+      const judge = new CachedRubricJudge({
+        model: "gpt-4.1-mini",
+        autoSave: false,
+        strictReplay: false,
+        transport: async () => ({
+          passed: true,
+          score: 1,
+          rationale: "Response clearly states the 30-day return window and avoids fabricating order details.",
+          model: "gpt-4.1-mini",
+          usage: { inputTokens: 120, outputTokens: 32 },
+        }),
+      });
+
+      const verdict = await budget.modelCall(0.05, async () => {
+        const result = await judge.evaluate({
+          rubricId: "return-policy-accuracy",
+          criteria: "States the 30-day electronics return window accurately without inventing policy exceptions.",
+          outputText: "Electronics can be returned within 30 days with proof of purchase.",
+          inputContext: "What is the electronics return window?",
+        });
+        return { result, actualCostUsd: result.costUsd };
+      });
+
+      expect(verdict.passed).toBe(true);
+      expect(budget.report().usage.costUsd).toBeLessThanOrEqual(0.25);
+    } finally {
+      budget.dispose();
+    }
+  });
+
+  it("halts execution immediately when RunBudget spend cap is exceeded", async () => {
+    const budget = await RunBudget.start({
+      maxSteps: 5,
+      maxCostUsd: 0.05,
+      maxMs: 10_000,
+      maxRetriesPerTool: 1,
+      maxIdenticalCalls: 2,
+    });
+
+    try {
+      await budget.modelCall(0.03, async () => ({ result: "ok", actualCostUsd: 0.03 }));
+      await expect(
+        budget.modelCall(0.04, async () => ({ result: "over", actualCostUsd: 0.04 })),
+      ).rejects.toThrow(BudgetExceeded);
+    } finally {
+      budget.dispose();
+    }
+  });
 });
 `;
 }
@@ -245,54 +521,48 @@ function buildStarterGoldenCsv(): string {
   ].join("\n");
 }
 
-function buildStarterWorkflowYaml(): string {
+function buildStarterWorkflowYaml(level: 1 | 2 | 3): string {
+  if (level === 3) {
+    return [
+      "name: Agent Evals",
+      "on:",
+      "  pull_request:",
+      "  schedule:",
+      '    - cron: "0 6 * * *"',
+      "  workflow_dispatch:",
+      "permissions:",
+      "  contents: read",
+      "  pull-requests: write",
+      "jobs:",
+      "  eval:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - uses: actions/checkout@v4",
+      "      - uses: BenkoA/ai-toolkit-evaluation/action@v1",
+      "        with:",
+      "          mode: ${{ github.event_name == 'schedule' && 'nightly' || 'pr' }}",
+      "          config: eval.config.ts",
+      "",
+    ].join("\n");
+  }
+
   return [
-    "name: Agent Eval CI",
-    "",
+    "name: Agent Evals",
     "on:",
     "  pull_request:",
-    "  schedule:",
-    '    - cron: "0 6 * * *"',
     "  workflow_dispatch:",
-    "",
+    "permissions:",
+    "  contents: read",
+    "  pull-requests: write",
     "jobs:",
-    "  agent-eval:",
+    "  eval:",
     "    runs-on: ubuntu-latest",
     "    steps:",
-    "      - name: Checkout repository",
-    "        uses: actions/checkout@v4",
-    "",
-    "      - name: Setup Node.js",
-    "        uses: actions/setup-node@v4",
+    "      - uses: actions/checkout@v4",
+    "      - uses: BenkoA/ai-toolkit-evaluation/action@v1",
     "        with:",
-    '          node-version: "22"',
-    '          cache: "npm"',
-    "",
-    "      - name: Install dependencies",
-    "        run: npm ci",
-    "",
-    "      - name: Run agent evaluation suite",
-    "        id: eval",
-    "        run: |",
-    "          set -o pipefail",
-    "          npx vitest run evals/ | tee eval-output.log",
-    "",
-    "      - name: Post evaluation summary",
-    "        if: always()",
-    "        run: |",
-    "          {",
-    '            echo "## Agent Eval Summary (${{ github.event_name }})"',
-    '            echo ""',
-    '            echo "- **Outcome:** ${{ steps.eval.outcome }}"',
-    '            echo "- **Commit:** `${{ github.sha }}`"',
-    '            echo ""',
-    '            echo "<details><summary>Last 40 lines of output</summary>"',
-    '            echo ""',
-    "            echo '```'",
-    "            tail -n 40 eval-output.log || true",
-    "            echo '```'",
-    '            echo "</details>"',
-    '          } >> "$GITHUB_STEP_SUMMARY"',
+    "          mode: pr",
+    ...(level === 2 ? ["          config: eval.config.ts"] : []),
     "",
   ].join("\n");
 }
@@ -304,6 +574,13 @@ function handleInit(args: string[], cwd: string, io: CliIo): number {
     return 0;
   }
 
+  const levelRaw = getStringFlag(flags, "level") ?? "1";
+  if (levelRaw !== "1" && levelRaw !== "2" && levelRaw !== "3") {
+    io.error(`Error: invalid --level="${levelRaw}". Expected 1, 2, or 3.`);
+    return 1;
+  }
+  const level = Number(levelRaw) as 1 | 2 | 3;
+
   const targetDirArg = getStringFlag(flags, "dir") ?? ".";
   const force = Boolean(flags.force);
   const targetRoot = resolve(cwd, targetDirArg);
@@ -311,8 +588,22 @@ function handleInit(args: string[], cwd: string, io: CliIo): number {
   const files: Array<{ relPath: string; content: string }> = [
     { relPath: "evals/agent.eval.test.ts", content: buildStarterEvalTest() },
     { relPath: "test_cases/golden_cases.csv", content: buildStarterGoldenCsv() },
-    { relPath: ".github/workflows/agent-eval.yml", content: buildStarterWorkflowYaml() },
+    { relPath: ".github/workflows/agent-evals.yml", content: buildStarterWorkflowYaml(level) },
   ];
+
+  if (level >= 2) {
+    files.push(
+      { relPath: "evals/fault-recovery.eval.test.ts", content: buildLevel2FaultRecoveryTest() },
+      { relPath: "eval.config.ts", content: buildLevel2EvalConfig() },
+    );
+  }
+
+  if (level >= 3) {
+    files.push({
+      relPath: "evals/nightly-live.eval.test.ts",
+      content: buildLevel3NightlyTest(),
+    });
+  }
 
   let created = 0;
   let overwritten = 0;
@@ -341,8 +632,34 @@ function handleInit(args: string[], cwd: string, io: CliIo): number {
   }
 
   io.log(
-    `Initialized agent-eval in ${targetRoot} (${created} created, ${overwritten} overwritten, ${skipped} skipped).`,
+    `Initialized agent-eval (level ${level}) in ${targetRoot} (${created} created, ${overwritten} overwritten, ${skipped} skipped).`,
   );
+  return 0;
+}
+
+function handleSchema(args: string[], io: CliIo): number {
+  const { positionals, flags } = parseArgs(args);
+  if (flags.help || flags.h) {
+    io.log(USAGE_TEXT);
+    return 0;
+  }
+
+  const target = (positionals[0] ?? "eval-report").toLowerCase();
+  let schema: Record<string, unknown>;
+  if (target === "eval-report") {
+    schema = exportEvalReportJsonSchema();
+  } else if (target === "test-case") {
+    schema = exportTestCaseJsonSchema();
+  } else if (target === "trace") {
+    schema = exportTraceJsonSchema();
+  } else {
+    io.error(
+      `Error: unknown schema "${positionals[0]}". Expected one of: eval-report, test-case, trace.`,
+    );
+    return 1;
+  }
+
+  io.log(JSON.stringify(schema, null, 2));
   return 0;
 }
 
@@ -549,133 +866,12 @@ async function handleReport(args: string[], cwd: string, io: CliIo): Promise<num
     return 1;
   }
 
-  const modeRaw = getStringFlag(flags, "mode") ?? "pr";
-  if (modeRaw !== "pr" && modeRaw !== "nightly") {
-    io.error(`Error: unsupported --mode="${modeRaw}". Expected "pr" or "nightly".`);
-    return 1;
-  }
-  const mode: "pr" | "nightly" = modeRaw;
-
-  const targetRaw = getStringFlag(flags, "target");
-  const explicitTarget = targetRaw !== undefined ? Number.parseFloat(targetRaw) : undefined;
-  if (explicitTarget !== undefined && (!Number.isFinite(explicitTarget) || explicitTarget < 0 || explicitTarget > 1)) {
-    io.error(`Error: invalid --target="${targetRaw}". Expected float in [0, 1].`);
-    return 1;
-  }
-
-  const outDirFlag = getStringFlag(flags, "out-dir") ?? "reports";
-  const baselinePath = getStringFlag(flags, "baseline");
-  const prDiffOutPath = getStringFlag(flags, "pr-diff-out");
-  const enforceGateFlag = Boolean(flags["enforce-gate"]);
-  const requireRealFlag = Boolean(flags["require-real-evidence"]);
-
-  const absConfig = resolve(cwd, configPath);
-  if (!existsSync(absConfig)) {
-    io.error(`Error: config file not found: ${absConfig}`);
-    return 1;
-  }
-
-  let userConfig: EvalReportConfig;
   try {
-    const mod = (await import(pathToFileURL(absConfig).href)) as {
-      default?: EvalReportConfig | ((opts: Record<string, unknown>) => EvalReportConfig | Promise<EvalReportConfig>);
-      config?: EvalReportConfig | ((opts: Record<string, unknown>) => EvalReportConfig | Promise<EvalReportConfig>);
-    };
-    const exported = mod.default ?? mod.config;
-    if (!exported) {
-      io.error(`Error: config "${configPath}" must export default or named "config".`);
-      return 1;
-    }
-    const callOpts = {
-      mode,
-      outDir: outDirFlag,
-      target: explicitTarget ?? (mode === "nightly" ? 0.85 : 0.8),
-      enforceGate: enforceGateFlag,
-      requireRealEvidence: requireRealFlag,
-      record: false,
-      changedOnly: false,
-      noHistoryWrite: true,
-      includeQuarantined: false,
-      baselinePath,
-      prDiffOutPath,
-      configPath,
-    };
-    userConfig = typeof exported === "function" ? await exported(callOpts) : exported;
+    return await runReportCli(args, cwd, io);
   } catch (err) {
-    io.error(`Error: failed to load config "${configPath}": ${err instanceof Error ? err.message : String(err)}`);
+    io.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
     return 1;
   }
-
-  if (!userConfig.cases || userConfig.cases.length === 0) {
-    io.error(`Error: config "${configPath}" must return at least one case in "cases".`);
-    return 1;
-  }
-
-  const effectiveMode = userConfig.mode ?? mode;
-  const effectiveTarget = explicitTarget ?? userConfig.target ?? (effectiveMode === "nightly" ? 0.85 : 0.8);
-  const effectiveOutDir = resolve(cwd, getStringFlag(flags, "out-dir") ?? userConfig.outDir ?? "reports");
-  const effectiveEnforce = enforceGateFlag || Boolean(userConfig.enforceGate);
-  const effectiveRequireReal = requireRealFlag || Boolean(userConfig.requireRealEvidence);
-
-  mkdirSync(effectiveOutDir, { recursive: true });
-  const report = buildSuiteReport({
-    suiteName: userConfig.suiteName ?? "Agent Evaluation Suite",
-    mode: effectiveMode,
-    target: effectiveTarget,
-    cases: userConfig.cases,
-    requireRealEvidence: effectiveRequireReal,
-  });
-
-  const pkgCalc = resolve(dirname(fileURLToPath(import.meta.url)), "../tools/wilson-calculator.html");
-  const cwdCalc = resolve(cwd, "tools/wilson-calculator.html");
-  const calcSource = existsSync(cwdCalc) ? cwdCalc : existsSync(pkgCalc) ? pkgCalc : undefined;
-  let calculatorUrl: string | undefined;
-  if (calcSource) {
-    copyFileSync(calcSource, resolve(effectiveOutDir, "wilson-calculator.html"));
-    calculatorUrl = "./wilson-calculator.html";
-  }
-
-  const markdown = renderMarkdownSummary(report);
-  writeFileSync(resolve(effectiveOutDir, "eval-report.json"), renderReportJson(report), "utf8");
-  writeFileSync(resolve(effectiveOutDir, "eval-report.xml"), renderJUnitXml(report), "utf8");
-  writeFileSync(
-    resolve(effectiveOutDir, "eval-report.html"),
-    renderReportHtml(report, calculatorUrl ? { calculatorUrl } : undefined),
-    "utf8",
-  );
-  writeFileSync(resolve(effectiveOutDir, "eval-summary.md"), markdown, "utf8");
-  if (process.env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`, "utf8");
-  }
-
-  let prDiff: PrRegressionDiffReport | undefined;
-  if (baselinePath) {
-    const absBaseline = resolve(cwd, baselinePath);
-    if (existsSync(absBaseline)) {
-      const baseline = JSON.parse(readFileSync(absBaseline, "utf8")) as EvalSuiteReport;
-      prDiff = compareReports(baseline, report);
-      const prDiffMd = renderPrDiffCommentMarkdown(prDiff);
-      const outDiff = prDiffOutPath ? resolve(cwd, prDiffOutPath) : resolve(effectiveOutDir, "pr-diff.md");
-      mkdirSync(dirname(outDiff), { recursive: true });
-      writeFileSync(outDiff, prDiffMd, "utf8");
-      if (process.env.GITHUB_STEP_SUMMARY) {
-        appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${prDiffMd}\n`, "utf8");
-      }
-    }
-  }
-
-  io.log(
-    `[agent-eval report] Gate Verdict: ${report.gate.verdict} | Cases: ${report.totals.cases} | Runs: ${report.totals.passes}/${report.totals.runs} | Evidence: ${report.evidenceMode}`,
-  );
-  if (effectiveEnforce && !report.gate.passed) {
-    io.error(`[agent-eval report] BLOCKED: ${report.gate.reasons.join(" | ")}`);
-    return 1;
-  }
-  if (effectiveEnforce && prDiff?.verdict === "BLOCK") {
-    io.error(`[agent-eval report] BLOCKED BY PR DIFF: ${prDiff.reasons.join(" | ")}`);
-    return 1;
-  }
-  return 0;
 }
 
 function handleCheckPii(args: string[], cwd: string, io: CliIo): number {
@@ -813,6 +1009,10 @@ export async function runCli(
 
   if (command === "init") {
     return handleInit(rest, cwd, io);
+  }
+
+  if (command === "schema") {
+    return handleSchema(rest, io);
   }
 
   if (command === "report") {

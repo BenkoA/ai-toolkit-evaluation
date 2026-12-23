@@ -38,3 +38,16 @@ This runs:
 - **Adding dependencies:** Keep `starter-kit` lightweight — avoid new runtime dependencies unless strictly necessary.
 - **Frozen external mutants:** Never hand-edit `mutants` in `starter-kit/test_cases/mutations/external_broken_agents.frozen.json` without recomputing `contentIntegritySha256` via `computeFrozenMutantsHash`.
 - **Backward compatibility:** Preserve existing v1 and v2 public exports; mark superseded APIs with `@deprecated` JSDoc rather than removing them in minor/patch releases.
+
+## Releasing
+
+This repository uses [Changesets](https://github.com/changesets/changesets) (`.changeset/`) and automated npm provenance publishing (`.github/workflows/release.yml`):
+
+1. Add a changeset for user-facing changes in `starter-kit/` (`npx @changesets/cli`).
+2. Bump versions and update `starter-kit/CHANGELOG.md` (`npx @changesets/cli version`), then merge to `main`.
+3. Create and push a matching semver tag:
+   ```bash
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+   The `release.yml` workflow verifies the tag matches `starter-kit/package.json`, runs typecheck/build/coverage/`npm pack --dry-run`, publishes to npm with `--provenance --access public`, and creates the GitHub Release.

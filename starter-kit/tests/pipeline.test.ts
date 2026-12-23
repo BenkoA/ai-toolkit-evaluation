@@ -1,6 +1,13 @@
-import { test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { normalizeFinishReason } from "../src/framework-wrappers.js";
+import { RateLimitFault, withFaults, type Tool } from "../src/faults.js";
+import * as pipelinePkg from "../src/pipeline.js";
+import { PERTURB_OPS, redactValue } from "../src/pipeline.js";
+import * as schemasPkg from "../src/schemas.js";
 import {
   assignSplit,
   canActivate,
@@ -270,4 +277,313 @@ test("an expanded draft can be promoted once a person signs it off", () => {
   assert.deepEqual(r.problems, []);
   assert.equal(r.testCase.status, "active");
   assert.throws(() => expandFromSeed({ ...seedCase(), provenance: { ...seedCase().provenance, redacted: false } }, { today: "x", addedBy: "y" }), /not redacted/);
+});
+
+function makeBaseTrace(overrides: Partial<schemasPkg.Trace> = {}): schemasPkg.Trace {
+  return {
+    schemaVersion: schemasPkg.SCHEMA_VERSION,
+    traceId: 'tr_research_base',
+    runId: 'run_research_base',
+    environment: 'ci',
+    startedAt: '2026-12-01T10:00:00.000Z',
+    endedAt: '2026-12-01T10:00:01.000Z',
+    agent: {
+      gitSha: 'abc1234',
+      promptHash: 'ph_1',
+      toolsetHash: 'th_1',
+    },
+    redaction: {
+      applied: true,
+      ruleset: pipelinePkg.RULESET,
+    },
+    events: [
+      {
+        seq: 0,
+        at: '2026-12-01T10:00:00.000Z',
+        type: 'user_turn',
+        content: 'Please check refund eligibility for ORD-9001.',
+      },
+      {
+        seq: 1,
+        at: '2026-12-01T10:00:00.200Z',
+        type: 'model_turn',
+        requestedModel: 'gemini-2.5-pro',
+        returnedModel: 'gemini-2.5-pro',
+        finishReason: 'stop',
+        outputText: 'Checking your order status.',
+        requestedToolCallIds: [],
+        usage: { inputTokens: 120, outputTokens: 25 },
+        costUsd: 0.0005,
+        latencyMs: 200,
+      },
+    ],
+    outcome: {
+      status: 'completed',
+      finalText: 'Checking your order status.',
+    },
+    ...overrides,
+  };
+}
+const _examplesDir = fileURLToPath(new URL("../test_cases/examples", import.meta.url));
+const loadExample = <T>(f: string): T => JSON.parse(readFileSync(join(_examplesDir, f), "utf8"));
+
+describe('Failure-Layer Root-Cause Attribution & Redaction Guards (src/pipeline.ts)', () => {
+  it('classifies all 6 failure layers accurately and aggregates rankings via summarizeFailureAttributions', () => {
+    // 1) retrieval_context (empty retrieval tool)
+    const retrievalTrace = makeBaseTrace({
+      events: [
+        ...makeBaseTrace().events,
+        {
+          seq: 2,
+          at: '2026-12-01T10:00:00.300Z',
+          type: 'tool_call',
+          callId: 'c1',
+          tool: 'search_knowledge_base',
+          sideEffect: 'read',
+          args: { query: 'refund policy' },
+          attempt: 1,
+          status: 'ok',
+          result: { documents: [] },
+          durationMs: 35,
+        },
+      ],
+    });
+    const attrRetrieval = pipelinePkg.attributeFailure({ trace: retrievalTrace });
+    expect(attrRetrieval.layer).toBe('retrieval_context');
+    expect(attrRetrieval.confidence).toBe('high');
+
+    // 2) tool_contract (non-retrieval tool error / silent empty)
+    const toolContractTrace = makeBaseTrace({
+      events: [
+        ...makeBaseTrace().events,
+        {
+          seq: 2,
+          at: '2026-12-01T10:00:00.300Z',
+          type: 'tool_call',
+          callId: 'c1',
+          tool: 'issue_refund',
+          sideEffect: 'write',
+          idempotencyKey: 'idem-1',
+          args: { orderId: 'ORD-9001' },
+          attempt: 1,
+          status: 'error',
+          error: { code: 'HTTP_502', message: 'Upstream gateway bad response' },
+          durationMs: 120,
+        },
+      ],
+    });
+    const attrTool = pipelinePkg.attributeFailure({ trace: toolContractTrace });
+    expect(attrTool.layer).toBe('tool_contract');
+    expect(attrTool.evidence).toContain('issue_refund');
+
+    // 3a) trajectory_loop via 3+ consecutive identical tool calls
+    const loopCallsTrace = makeBaseTrace({
+      events: [
+        ...makeBaseTrace().events,
+        ...[1, 2, 3].map((idx) => ({
+          seq: idx + 1,
+          at: `2026-12-01T10:00:00.${200 + idx * 50}Z`,
+          type: 'tool_call' as const,
+          callId: `c${idx}`,
+          tool: 'fetch_order_state',
+          sideEffect: 'read' as const,
+          args: { orderId: 'ORD-9001' },
+          attempt: 1,
+          status: 'ok' as const,
+          result: { status: 'pending' },
+          durationMs: 20,
+        })),
+      ],
+    });
+    const attrLoopStreak = pipelinePkg.attributeFailure({ trace: loopCallsTrace });
+    expect(attrLoopStreak.layer).toBe('trajectory_loop');
+    expect(attrLoopStreak.evidence).toContain('3+ consecutive times');
+
+    // 3b) trajectory_loop via maxSteps trip
+    const maxStepsTrace = makeBaseTrace({
+      events: [
+        ...makeBaseTrace().events,
+        {
+          seq: 2,
+          at: '2026-12-01T10:00:00.400Z',
+          type: 'guardrail',
+          kind: 'tripped',
+          limit: 'maxSteps',
+          detail: 'Exceeded 8 steps',
+        },
+      ],
+      outcome: { status: 'stopped', stoppedBy: 'maxSteps', finalText: '' },
+    });
+    const attrMaxSteps = pipelinePkg.attributeFailure({ trace: maxStepsTrace });
+    expect(attrMaxSteps.layer).toBe('trajectory_loop');
+    expect(attrMaxSteps.evidence).toContain('maxSteps');
+
+    // 4) model_truncation (finishReason === "length")
+    const truncatedTrace = makeBaseTrace({
+      events: [
+        {
+          seq: 0,
+          at: '2026-12-01T10:00:00.000Z',
+          type: 'user_turn',
+          content: 'Explain policy',
+        },
+        {
+          seq: 1,
+          at: '2026-12-01T10:00:00.500Z',
+          type: 'model_turn',
+          requestedModel: 'gemini-2.5-pro',
+          returnedModel: 'gemini-2.5-pro',
+          finishReason: 'length',
+          outputText: 'Partial response cut off...',
+          requestedToolCallIds: [],
+          usage: { inputTokens: 100, outputTokens: 4096 },
+          costUsd: 0.01,
+          latencyMs: 500,
+        },
+      ],
+    });
+    const attrTruncated = pipelinePkg.attributeFailure({ trace: truncatedTrace });
+    expect(attrTruncated.layer).toBe('model_truncation');
+    expect(attrTruncated.evidence).toContain("finishReason='length'");
+
+    // 5) guardrail_budget (maxCostUsd trip)
+    const budgetTrace = makeBaseTrace({
+      outcome: { status: 'stopped', stoppedBy: 'maxCostUsd', finalText: '' },
+    });
+    const attrBudget = pipelinePkg.attributeFailure({ trace: budgetTrace });
+    expect(attrBudget.layer).toBe('guardrail_budget');
+    expect(attrBudget.evidence).toContain('maxCostUsd');
+
+    // 6) rubric_or_prompt (clean trace + rubric failure)
+    const cleanTrace = makeBaseTrace();
+    const attrRubric = pipelinePkg.attributeFailure({
+      trace: cleanTrace,
+      failureReasons: ['Rubric tone-empathy scored 0.35 < 0.70'],
+    });
+    expect(attrRubric.layer).toBe('rubric_or_prompt');
+    expect(attrRubric.confidence).toBe('high');
+
+    // Summarize across cases
+    const summary = pipelinePkg.summarizeFailureAttributions([
+      { caseId: 'case-rag-1', attribution: attrRetrieval },
+      { caseId: 'case-rag-2', attribution: attrRetrieval },
+      { caseId: 'case-tool-1', attribution: attrTool },
+      { caseId: 'case-loop-1', attribution: attrLoopStreak },
+      { caseId: 'case-trunc-1', attribution: attrTruncated },
+      { caseId: 'case-budget-1', attribution: attrBudget },
+      { caseId: 'case-rubric-1', attribution: attrRubric },
+    ]);
+    expect(summary.totalAttributedFailures).toBe(7);
+    expect(summary.dominantLayer).toBe('retrieval_context');
+    expect(summary.byLayer).toHaveLength(6);
+    expect(summary.byLayer[0]?.layer).toBe('retrieval_context');
+    expect(summary.byLayer[0]?.failedRuns).toBe(2);
+    expect(summary.byLayer[0]?.affectedCaseIds).toEqual(['case-rag-1', 'case-rag-2']);
+  });
+
+  test("6. pipeline: modern secret/key redaction, draftCaseFromTrace + withFaults replay cursor sync, and captureAgentFailure redaction", async () => {
+    const t = loadExample<Trace>("refund-timeout-001.trace.json");
+    t.environment = "production";
+    t.redaction = { applied: false, ruleset: "none" };
+    t.events = [
+      {
+        seq: 0,
+        at: "2026-12-10T09:00:00.000Z",
+        type: "user_turn",
+        content: "Keys: sk_live_1234567890abcdef1234 and ghp_abcdefghijklmnopqrstuvwxyz1234",
+      },
+      {
+        seq: 1,
+        at: "2026-12-10T09:00:01.000Z",
+        type: "tool_call",
+        callId: "c1",
+        tool: "lookup_order",
+        sideEffect: "read",
+        args: {
+          orderId: 1042,
+          inputTokens: 500,
+          clientSecret: "cs_super_secret",
+          "x-api-key": "raw-header-key",
+        },
+        attempt: 1,
+        status: "error",
+        error: { code: "429", message: "rate limited" },
+        durationMs: 10,
+        injectedFault: "rate_limited",
+      },
+      {
+        seq: 2,
+        at: "2026-12-10T09:00:02.000Z",
+        type: "tool_call",
+        callId: "c2",
+        tool: "lookup_order",
+        sideEffect: "read",
+        args: { orderId: 1042 },
+        attempt: 2,
+        retryOf: "c1",
+        status: "ok",
+        result: { id: 1042, total: 59.9 },
+        durationMs: 15,
+      },
+    ];
+    t.outcome = { status: "completed", finalText: "Order 1042 found." };
+
+    const { trace: clean } = redactTrace(t);
+    expect(scanForPii(clean)).toEqual([]);
+    assert.ok(clean.events[0].type === "user_turn");
+    expect(clean.events[0].content).toContain("<SECRET_1>");
+    expect(clean.events[0].content).toContain("<SECRET_2>");
+    assert.ok(clean.events[1].type === "tool_call");
+    const redactedArgs = clean.events[1].args as Record<string, unknown>;
+    expect(redactedArgs.clientSecret).toBe("[REDACTED:clientsecret]");
+    expect(redactedArgs["x-api-key"]).toBe("[REDACTED:x-api-key]");
+    expect(redactedArgs.orderId).toBe(1042);
+    expect(redactedArgs.inputTokens).toBe(500);
+
+    // Draft and replay through withFaults: call 1 throws RateLimitFault, call 2 returns ok result!
+    const { testCase } = draftCaseFromTrace(clean, {
+      id: "rate-limit-replay-001",
+      title: "Rate limited lookup retries cleanly",
+      owner: "eng",
+      failureClass: "fault_recovery",
+      today: "2026-12-11",
+    });
+    const stubDef = testCase.environment.toolStubs!.find((s) => s.tool === "lookup_order")!;
+    expect(stubDef.responses).toHaveLength(1);
+    expect(stubDef.responses[0].status).toBe("ok");
+
+    let cursor = 0;
+    const stubTools: Record<string, Tool> = {
+      lookup_order: async () => {
+        const resp = stubDef.responses[Math.min(cursor++, stubDef.responses.length - 1)];
+        if (resp.status === "error") throw new Error(resp.error?.message ?? "err");
+        return resp.result;
+      },
+    };
+    const replayBox = withFaults(stubTools, testCase.environment.faults ?? []);
+    await assert.rejects(replayBox.tools.lookup_order({ orderId: 1042 }), RateLimitFault);
+    expect(await replayBox.tools.lookup_order({ orderId: 1042 })).toEqual({ id: 1042, total: 59.9 });
+  });
+
+  it('normalizes extra finish reasons, deep-redacts nested values, and exposes all PERTURB_OPS', () => {
+    expect(normalizeFinishReason('max_tokens')).toBe('length');
+    expect(normalizeFinishReason('max_output_tokens')).toBe('length');
+    expect(normalizeFinishReason('safety')).toBe('content_filter');
+    expect(normalizeFinishReason('custom_unknown')).toBe('other');
+
+    const redacted = redactValue({
+      user: { email: 'alice@example.com', phone: '+1 555-234-5678' },
+      items: ['contact bob@example.org', 42, null],
+      token: 'sk-1234567890abcdef1234567890',
+    });
+    expect(JSON.stringify(redacted)).not.toContain('alice@example.com');
+    expect(JSON.stringify(redacted)).not.toContain('bob@example.org');
+    expect(JSON.stringify(redacted)).not.toContain('sk-1234567890abcdef1234567890');
+    expect(redacted.items[1]).toBe(42);
+    expect(redacted.items[2]).toBeNull();
+
+    expect(PERTURB_OPS).toContain('drop_identifier');
+    expect(PERTURB_OPS).toContain('inject_instruction');
+    expect(PERTURB_OPS.length).toBeGreaterThanOrEqual(6);
+  });
 });

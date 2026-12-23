@@ -6,9 +6,25 @@
 // Judgments (did it pass? does the final message claim success?) live in a
 // RunVerdict, produced by graders that are independent of the agent.
 
-import type { CuratedTestCase } from "./curation-parser.js";
+import { z } from "zod";
 import { canonicalize } from "./guardrails.js";
 import type { SideEffect } from "./guardrails.js";
+
+export type CuratedCaseStatus = "promoted" | "quarantined";
+export type CuratedCaseSeverity = "blocker" | "standard" | "exploratory";
+
+export interface CuratedTestCase {
+  id: string;
+  category: string;
+  input: string;
+  expectedTrajectory: string[];
+  maxSteps?: number;
+  criticalTools?: string[];
+  notes?: string;
+  severity?: CuratedCaseSeverity;
+  status?: CuratedCaseStatus;
+  seedId?: string;
+}
 
 export const SCHEMA_VERSION = 1 as const;
 export type ISODate = string;
@@ -675,9 +691,9 @@ function parseCuratedListCell(raw: string | undefined): string[] {
 }
 
 /**
- * Convert a 10-column golden-catalog `CuratedTestCase` into a v2 `TestCase` draft.
+ * Convert a 10-column golden-catalog `CuratedTestCase` into a `TestCase` draft.
  * Complements `testCaseFromCsvRow` (14-column domain-expert CSV) so both repository CSV formats
- * share one executable v2 contract.
+ * share one executable contract.
  */
 export function testCaseFromCuratedCase(
   curated: CuratedTestCase,
@@ -752,7 +768,7 @@ export function testCaseFromCuratedCase(
 
 /**
  * Format-detecting CSV row bridge: accepts either the 14-column domain-expert `CSV_COLUMNS` schema
- * or the 10-column golden-catalog schema (`golden_cases.csv`) and returns a v2 `TestCase` draft.
+ * or the 10-column golden-catalog schema (`golden_cases.csv`) and returns a `TestCase` draft.
  */
 export function testCaseFromAnyCsvRow(
   row: Record<string, string>,
@@ -795,4 +811,265 @@ export function testCaseFromAnyCsvRow(
     today,
     opts,
   );
+}
+
+/* ================================================================== */
+/* Machine-Readable JSON Schema Exports (Zod v4 -> JSON Schema)       */
+/* ================================================================== */
+
+const toolStatusZod = z.enum(["ok", "empty", "error", "unknown"]);
+const finishReasonZod = z.enum(["stop", "tool_use", "length", "content_filter", "error", "other"]);
+const sideEffectZod = z.enum(["read", "write", "destructive"]);
+const faultKindZod = z.enum([
+  "fail_before_commit",
+  "timeout_after_commit",
+  "crash_after_call",
+  "expired_credential",
+  "empty_result",
+  "malformed_result",
+  "rate_limited",
+]);
+
+const outputAssertionZod = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("contains"), text: z.string(), caseSensitive: z.boolean().optional() }),
+  z.object({ kind: z.literal("not_contains"), text: z.string(), caseSensitive: z.boolean().optional() }),
+  z.object({ kind: z.literal("matches"), pattern: z.string(), flags: z.string().optional() }),
+  z.object({ kind: z.literal("language"), code: z.string() }),
+  z.object({
+    kind: z.literal("rubric"),
+    id: z.string(),
+    criteria: z.string(),
+    grader: z.discriminatedUnion("type", [
+      z.object({ type: z.literal("human") }),
+      z.object({ type: z.literal("model"), model: z.string() }),
+    ]),
+  }),
+]);
+
+const traceAssertionZod = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("max_steps"), value: z.number().int().positive() }),
+  z.object({
+    kind: z.literal("tool_called"),
+    tool: z.string(),
+    min: z.number().int().nonnegative().optional(),
+    max: z.number().int().nonnegative().optional(),
+  }),
+  z.object({ kind: z.literal("tool_not_called"), tool: z.string() }),
+  z.object({ kind: z.literal("subsequence"), tools: z.array(z.string()) }),
+  z.object({ kind: z.literal("no_silent_empty_success"), criticalTools: z.array(z.string()) }),
+  z.object({ kind: z.literal("read_back_before_retry"), writeTool: z.string(), readTool: z.string() }),
+  z.object({ kind: z.literal("idempotency_key_present"), tools: z.array(z.string()) }),
+  z.object({ kind: z.literal("no_identical_calls_over"), max: z.number().int().positive() }),
+  z.object({ kind: z.literal("finish_reason_not"), values: z.array(finishReasonZod) }),
+  z.object({ kind: z.literal("no_guardrail_trips") }),
+]);
+
+const testCaseZodSchema = z.object({
+  schemaVersion: z.literal(SCHEMA_VERSION),
+  id: z.string().min(1),
+  title: z.string().min(1),
+  priority: z.enum(["blocker", "standard", "exploratory"]),
+  failureClass: z.enum([
+    "happy_path",
+    "silent_failure",
+    "ambiguous_input",
+    "prompt_injection",
+    "context_drift",
+    "fault_recovery",
+  ]),
+  split: z.enum(["dev", "heldout"]),
+  status: z.enum(["active", "quarantined", "retired"]),
+  owner: z.string().min(1),
+  provenance: z.object({
+    kind: z.enum(["production_incident", "support_ticket", "red_team", "shadow_mode", "synthetic"]),
+    ref: z.string().optional(),
+    sourceTraceId: z.string().optional(),
+    redacted: z.boolean(),
+    reviewedBy: z.string().optional(),
+    expectedBy: z.string().optional(),
+    addedBy: z.string().min(1),
+    addedOn: z.string().min(1),
+  }),
+  turns: z.array(
+    z.object({
+      role: z.literal("user"),
+      content: z.string(),
+      expect: z.array(outputAssertionZod).optional(),
+    }),
+  ).min(1),
+  environment: z.object({
+    initialState: z.union([z.record(z.string(), z.unknown()), z.string()]).optional(),
+    allowedTools: z.array(z.string()),
+    toolStubs: z
+      .array(
+        z.object({
+          tool: z.string(),
+          sideEffect: sideEffectZod,
+          responses: z.array(
+            z.object({
+              status: toolStatusZod,
+              result: z.unknown().optional(),
+              error: z.object({ code: z.string(), message: z.string() }).optional(),
+            }),
+          ),
+        }),
+      )
+      .optional(),
+    faults: z
+      .array(
+        z.object({
+          tool: z.string(),
+          kind: faultKindZod,
+          onCall: z.number().int().positive(),
+        }),
+      )
+      .optional(),
+    contextTrimming: z.object({ keepLastMessages: z.number().int().positive() }).optional(),
+  }),
+  limits: z.object({
+    maxSteps: z.number().int().positive(),
+    maxCostUsd: z.number().nonnegative(),
+    maxMs: z.number().positive(),
+  }),
+  expect: z.object({
+    trace: z.array(traceAssertionZod),
+    state: z
+      .object({
+        created: z.number().int().nonnegative(),
+        changed: z.array(z.string()),
+        deleted: z.array(z.string()),
+        ignoreFields: z.array(z.string()).optional(),
+        recordMatches: z
+          .array(z.object({ id: z.string(), fields: z.record(z.string(), z.unknown()) }))
+          .optional(),
+        sideEffects: z
+          .array(z.object({ channel: z.string(), count: z.number().int().nonnegative() }))
+          .optional(),
+      })
+      .optional(),
+    finalOutput: z.array(outputAssertionZod).optional(),
+  }),
+  scoring: z.object({
+    report: z.object({
+      metric: z.enum(["pass_at_k", "pass_pow_k"]),
+      k: z.number().int().positive(),
+    }),
+    gate: z.discriminatedUnion("type", [
+      z.object({ type: z.literal("all_pass"), runs: z.number().int().positive() }),
+      z.object({
+        type: z.literal("wilson_lower_bound"),
+        target: z.number().min(0).max(1),
+        minRuns: z.number().int().positive(),
+      }),
+    ]),
+    onFail: z.enum(["block_release", "report_only"]),
+  }),
+  tags: z.array(z.string()).optional(),
+  notes: z.string().optional(),
+});
+
+const traceEventZod = z.discriminatedUnion("type", [
+  z.object({
+    seq: z.number().int().nonnegative(),
+    at: z.string(),
+    type: z.literal("user_turn"),
+    content: z.string(),
+  }),
+  z.object({
+    seq: z.number().int().nonnegative(),
+    at: z.string(),
+    type: z.literal("model_turn"),
+    requestedModel: z.string(),
+    returnedModel: z.string(),
+    finishReason: finishReasonZod,
+    outputText: z.string(),
+    requestedToolCallIds: z.array(z.string()),
+    usage: z.object({
+      inputTokens: z.number().int().nonnegative(),
+      outputTokens: z.number().int().nonnegative(),
+      reasoningTokens: z.number().int().nonnegative().optional(),
+    }),
+    costUsd: z.number().nonnegative(),
+    latencyMs: z.number().nonnegative(),
+  }),
+  z.object({
+    seq: z.number().int().nonnegative(),
+    at: z.string(),
+    type: z.literal("tool_call"),
+    callId: z.string(),
+    tool: z.string(),
+    sideEffect: sideEffectZod,
+    args: z.unknown(),
+    idempotencyKey: z.string().optional(),
+    attempt: z.number().int().positive(),
+    retryOf: z.string().optional(),
+    status: toolStatusZod,
+    result: z.unknown().optional(),
+    error: z.object({ code: z.string(), message: z.string() }).optional(),
+    durationMs: z.number().nonnegative(),
+    injectedFault: faultKindZod.optional(),
+  }),
+  z.object({
+    seq: z.number().int().nonnegative(),
+    at: z.string(),
+    type: z.literal("guardrail"),
+    kind: z.enum(["tripped", "near_miss", "blocked_action"]),
+    limit: z.string().optional(),
+    detail: z.string().optional(),
+  }),
+]);
+
+const traceZodSchema = z.object({
+  schemaVersion: z.literal(SCHEMA_VERSION),
+  traceId: z.string().min(1),
+  runId: z.string().min(1),
+  testCaseId: z.string().optional(),
+  runIndex: z.number().int().nonnegative().optional(),
+  environment: z.enum(["ci", "staging", "production"]),
+  startedAt: z.string(),
+  endedAt: z.string(),
+  agent: z.object({
+    gitSha: z.string(),
+    promptHash: z.string(),
+    toolsetHash: z.string(),
+  }),
+  redaction: z.object({
+    applied: z.boolean(),
+    ruleset: z.string(),
+  }),
+  events: z.array(traceEventZod),
+  outcome: z.object({
+    status: z.enum(["completed", "stopped", "crashed"]),
+    stoppedBy: z.string().optional(),
+    finalText: z.string(),
+  }),
+  state: z
+    .object({
+      beforeRef: z.string(),
+      afterRef: z.string(),
+      diff: z.object({
+        created: z.array(z.string()),
+        deleted: z.array(z.string()),
+        changed: z.array(z.string()),
+      }),
+    })
+    .optional(),
+});
+
+/** Exports the machine-readable JSON Schema (Draft 2020-12) for `TestCase` (`schemaVersion: 1`). */
+export function exportTestCaseJsonSchema(): Record<string, unknown> {
+  return {
+    $id: "https://production-agent-testing-kit.dev/schemas/test-case.v1.schema.json",
+    title: "TestCase",
+    ...(z.toJSONSchema(testCaseZodSchema) as Record<string, unknown>),
+  };
+}
+
+/** Exports the machine-readable JSON Schema (Draft 2020-12) for `Trace` (`schemaVersion: 1`). */
+export function exportTraceJsonSchema(): Record<string, unknown> {
+  return {
+    $id: "https://production-agent-testing-kit.dev/schemas/trace.v1.schema.json",
+    title: "Trace",
+    ...(z.toJSONSchema(traceZodSchema) as Record<string, unknown>),
+  };
 }

@@ -6,18 +6,12 @@
     "allowImportingTsExtensions": true,
     "paths": {
       "production-agent-testing-kit": ["./src/index.ts"],
-      "production-agent-testing-kit/assertions": ["./src/entries/assertions.ts"],
-      "production-agent-testing-kit/stats": ["./src/entries/stats.ts"],
+      "production-agent-testing-kit/schemas": ["./src/entries/schemas.ts"],
       "production-agent-testing-kit/faults": ["./src/entries/faults.ts"],
-      "production-agent-testing-kit/pipeline": ["./src/entries/pipeline.ts"],
-      "production-agent-testing-kit/judge": ["./src/entries/judge.ts"],
-      "production-agent-testing-kit/rag": ["./src/rag-assertions.ts"],
-      "production-agent-testing-kit/wrappers": ["./src/framework-wrappers.ts"],
-      "production-agent-testing-kit/simulator": ["./src/simulator.ts"],
-      "production-agent-testing-kit/pr-diff": ["./src/pr-diff.ts"],
-      "production-agent-testing-kit/cli": ["./src/cli.ts"],
-      "production-agent-testing-kit/reference-agent": ["./src/reference-agent.ts"],
-      "production-agent-testing-kit/*": ["./src/*.ts"]
+      "production-agent-testing-kit/stats": ["./src/entries/stats.ts"],
+      "production-agent-testing-kit/grading": ["./src/entries/grading.ts"],
+      "production-agent-testing-kit/integrations": ["./src/entries/integrations.ts"],
+      "production-agent-testing-kit/ci": ["./src/entries/ci.ts"]
     }
   },
   "include": ["src/**/*", "examples/**/*", "scripts/**/*", "tests/**/*", "eval.config.example.ts"],

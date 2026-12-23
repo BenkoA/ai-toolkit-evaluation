@@ -64,12 +64,15 @@ Deep-dive operational playbooks for running `production-agent-testing-kit` in te
 
 ---
 
-## Week-1 Team Rollout Checklist
+## 3-Level Rollout Ladder (`agent-eval init --level=1|2|3`)
 
-Bridge from `$0` simulated bootstrap fixtures to real release confidence gates in 5 steps:
+Bridge from `$0` deterministic trajectory checks to full nightly statistical gating in three staged levels:
 
-1. **Scaffold & wire CI:** Run `npx agent-eval init` in your agent repo (or copy `.github/workflows/agent-evals.yml`) and verify `pr-gate` passes green with JUnit reporting and sticky PR diff comments.
-2. **Plug in 1 real pilot workflow:** Copy `eval.config.example.ts` (imports `EvalReportConfig` from `production-agent-testing-kit/report`), wrap your agent's top tool workflow with `TraceRecorder` + `FaultInjector`, and run `npx agent-eval report --config=eval.config.ts --enforce-gate`.
-3. **Record real baseline traces:** Run 1 live recording pass (`GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) and verify `npx agent-eval check-pii` reports `0` findings.
-4. **Complete 1 Dual-QA calibration pass:** Run `npm run qa:prepare`, have two reviewers annotate 20–50 outputs in `reports/qa-labelling.html`, export `qa_labels_qa1.json` / `qa_labels_qa2.json`, and run `npx agent-eval check-judge --require-human-labels`.
-5. **Enable real-evidence gating on release branches:** Turn on `--require-real-evidence` for production release pipelines so simulated bootstrap runs can never silently sign off a release.
+1. **Level 1 — Day 1 (`npx agent-eval init --level=1`):** Scaffolds 3 deterministic trajectory tests (`evals/agent.eval.test.ts`), `test_cases/golden_cases.csv`, and a ~15-line `.github/workflows/agent-evals.yml` powered by the composite action `BenkoA/ai-toolkit-evaluation/action@v1` (`mode: pr`). PR diffs use a regression-first layout (**Top 3 Regressions vs Baseline** at the top, full per-case table tucked in `<details>`).
+2. **Level 2 — Week 2 (`npx agent-eval init --level=2`):** Adds `evals/fault-recovery.eval.test.ts` (fault injection + Wilson 95% CI `releaseGate` + deterministic `LlmCassette` replay) and `eval.config.ts`. Running `npx agent-eval report --config=eval.config.ts --enforce-gate` also emits `reports/trend-dashboard.html` (inline SVG Wilson CI trend + flaky-case leaderboard) alongside `eval-report.html`.
+3. **Level 3 — Month 1 (`npx agent-eval init --level=3`):** Adds `evals/nightly-live.eval.test.ts` (`CachedRubricJudge` + `RunBudget` spend cap) and a nightly cron schedule (`0 6 * * *`) in `.github/workflows/agent-evals.yml`. Complete 1 Dual-QA calibration pass (`npm run qa:prepare` -> `reports/qa-labelling.html` -> `npx agent-eval check-judge --require-human-labels`) and enable `--require-real-evidence` on release branches.
+
+### Machine-Readable Schemas & Telemetry Export
+
+- **JSON Schema Export:** Run `npx agent-eval schema [eval-report|test-case|trace]` to emit Draft 2020-12 JSON Schemas for downstream CI validators, BI pipelines, or typed consumers.
+- **OTel & Langfuse Export:** Use `exportSuiteReportToOtel(report)` (OTLP spans + gauge metrics) or `exportSuiteReportToLangfuse(report)` (Langfuse ingestion batch trace + score events) from `production-agent-testing-kit/ci` or `production-agent-testing-kit/integrations`.

@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 // Contract tests between the GitHub Actions workflow and the report script.
@@ -12,7 +12,7 @@ const kitRoot = resolve(here, '..');
 const kitWorkflowPath = resolve(kitRoot, '.github/workflows/agent-evals.yml');
 const rootWorkflowPath = resolve(kitRoot, '../.github/workflows/agent-evals.yml');
 const workflow = readFileSync(kitWorkflowPath, 'utf8');
-const reportScript = readFileSync(resolve(kitRoot, 'scripts/run-report.ts'), 'utf8');
+const reportScript = readFileSync(resolve(kitRoot, 'src/run-report.ts'), 'utf8');
 
 function jobBlock(name: string): string {
   const start = workflow.indexOf(`\n  ${name}:\n`);
@@ -32,7 +32,8 @@ describe('CI workflow ↔ report script contract', () => {
   });
 
   it('passes --history explicitly on every report invocation', () => {
-    const invocations = workflow.match(/npm run (report|ci:nightly) --(?:[^\n\\]|\\\n)*/g) ?? [];
+    const invocations =
+      workflow.match(/(?:npm run (?:report|ci:nightly) --|node scripts\/run-report\.ts)(?:[^\n\\]|\\\n)*/g) ?? [];
     expect(invocations.length).toBeGreaterThanOrEqual(3);
     for (const call of invocations) expect(call).toMatch(/--history=/);
   });
@@ -79,5 +80,82 @@ describe('CI workflow ↔ report script contract', () => {
 
   it('keeps the repo-root workflow mirror identical to the template', () => {
     expect(readFileSync(rootWorkflowPath, 'utf8')).toBe(workflow);
+  });
+
+  it('validates stryker.config.mjs parses cleanly and every mutate target exists in src/', async () => {
+    const configPath = resolve(kitRoot, 'stryker.config.mjs');
+    expect(existsSync(configPath)).toBe(true);
+    const mod = (await import(pathToFileURL(configPath).href)) as {
+      default: {
+        testRunner: string;
+        mutate: string[];
+        reporters: string[];
+        jsonReporter?: { fileName: string };
+        thresholds: { high: number; low: number; break: number };
+      };
+    };
+    const cfg = mod.default;
+    expect(cfg.testRunner).toBe('vitest');
+    expect(Array.isArray(cfg.mutate)).toBe(true);
+    expect(cfg.mutate.length).toBeGreaterThanOrEqual(5);
+    for (const relPath of cfg.mutate) {
+      expect(relPath.startsWith('src/')).toBe(true);
+      expect(existsSync(resolve(kitRoot, relPath)), `missing mutate target: ${relPath}`).toBe(true);
+    }
+    expect(cfg.reporters).toEqual(expect.arrayContaining(['clear-text', 'progress', 'json']));
+    expect(cfg.jsonReporter?.fileName).toBe('reports/mutation-report.json');
+    expect(cfg.thresholds).toEqual({ high: 80, low: 65, break: 60 });
+  });
+
+  it('defines prepack and single-build ci:pr in starter-kit/package.json', () => {
+    const pkg = JSON.parse(readFileSync(resolve(kitRoot, 'package.json'), 'utf8')) as {
+      scripts: Record<string, string>;
+    };
+    expect(pkg.scripts.prepack).toBe('npm run build');
+    const ciPr = pkg.scripts['ci:pr'] ?? '';
+    const buildCalls = ciPr.match(/\bnpm run build\b/g) ?? [];
+    expect(buildCalls.length).toBe(1);
+    expect(ciPr).not.toMatch(/\bnpm run (check:pii|check:golden|check:judge|report)\b/);
+  });
+
+  it('provides a reusable composite GitHub Action at action/action.yml', () => {
+    const actionPath = resolve(kitRoot, '../action/action.yml');
+    expect(existsSync(actionPath)).toBe(true);
+    const actionYml = readFileSync(actionPath, 'utf8');
+    expect(actionYml).toMatch(/using:\s*'composite'/);
+    expect(actionYml).toContain('--history=');
+    expect(actionYml).toContain('--config=');
+    expect(actionYml).toMatch(/head\.repo\.full_name == github\.repository/);
+  });
+
+  it('provides a provenance-enabled release workflow and valid changesets config', () => {
+    const releasePath = resolve(kitRoot, '../.github/workflows/release.yml');
+    expect(existsSync(releasePath)).toBe(true);
+    const releaseYml = readFileSync(releasePath, 'utf8');
+    expect(releaseYml).toMatch(/id-token:\s*write/);
+    expect(releaseYml).toContain('npm publish --provenance');
+
+    const changesetConfigPath = resolve(kitRoot, '../.changeset/config.json');
+    expect(existsSync(changesetConfigPath)).toBe(true);
+    const changesetConfig = JSON.parse(readFileSync(changesetConfigPath, 'utf8')) as {
+      baseBranch?: string;
+      access?: string;
+      commit?: boolean;
+    };
+    expect(changesetConfig.baseBranch).toBe('main');
+    expect(changesetConfig.access).toBe('public');
+    expect(changesetConfig.commit).toBe(false);
+  });
+
+  it('runs a Node 22/24 test matrix, workflow linting, and nightly Stryker mutation testing', () => {
+    const matrix = jobBlock('test-matrix');
+    expect(matrix).toMatch(/node-version:\s*\['22',\s*'24'\]/);
+    const lint = jobBlock('workflow-lint');
+    expect(lint).toContain('actionlint');
+    const nightly = jobBlock('nightly-eval');
+    expect(nightly).toContain('npm run test:mutate');
+    expect(nightly).toContain('continue-on-error: true');
+    expect(nightly).toContain('starter-kit/reports/trend-dashboard.html');
+    expect(nightly).toContain('starter-kit/reports/mutation-report.json');
   });
 });

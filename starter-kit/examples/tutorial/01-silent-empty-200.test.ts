@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { FaultInjector } from 'production-agent-testing-kit/faults';
-import { TraceRecorder, evaluateTraceAssertions } from 'production-agent-testing-kit/harness';
+import { TraceRecorder, evaluateTraceAssertions } from 'production-agent-testing-kit/grading';
 import type { TraceAssertion } from 'production-agent-testing-kit/schemas';
 
 /** Independent classifier: decides whether the assistant's reply claims the refund completed. */

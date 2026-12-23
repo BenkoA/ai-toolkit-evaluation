@@ -8,7 +8,7 @@ import {
   computeQaQueueHash,
   type QaAnnotatorLabelFile,
   type QaLabellingQueueFile,
-} from 'production-agent-testing-kit/judge';
+} from 'production-agent-testing-kit/grading';
 import { runJudgeCalibrationCli } from '../scripts/check-judge-calibration.ts';
 import { runPiiCli } from '../scripts/check-pii.ts';
 import { runPrepareQaLabellingCli } from '../scripts/prepare-qa-labelling.ts';

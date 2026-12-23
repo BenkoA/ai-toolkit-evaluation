@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { CuratedTestCase } from './curation-parser.js';
+import type { CuratedTestCase } from './schemas.js';
 import {
   CrashFault,
   FakeRecordStore,
@@ -925,6 +925,3 @@ export function createToolLoopAgent(options: ToolLoopAgentOptions): AgentUnderTe
     },
   };
 }
-
-
-export * from './reference-agent.js';

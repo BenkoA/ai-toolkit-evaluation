@@ -1,8 +1,7 @@
 // reference-agent.ts: Built-in Support & Refund Reference Agent, sandbox world,
 // simulated bootstrap scenarios, and single-case golden runner.
-// Re-exported from agent-under-test.ts and published as production-agent-testing-kit/reference-agent.
 
-import type { CuratedTestCase } from './curation-parser.js';
+import type { CuratedTestCase, FaultKind, FaultSpec, Snapshot, Trace } from 'production-agent-testing-kit/schemas';
 import {
   FakeRecordStore,
   FaultError,
@@ -13,10 +12,10 @@ import {
   withHarnessIdempotency,
   type FaultyToolbox,
   type Tool,
-} from './faults.js';
-import { BudgetExceeded, RunBudget, canonicalize, type SideEffect } from './guardrails.js';
-import { TraceRecorder } from './harness.js';
+} from 'production-agent-testing-kit/faults';
+import { BudgetExceeded, RunBudget, canonicalize, redactValue, type SideEffect } from 'production-agent-testing-kit/ci';
 import {
+  TraceRecorder,
   createProviderLlmTransport,
   estimateLlmCostUsd,
   type LlmEntrySource,
@@ -29,9 +28,7 @@ import {
   type LlmTransport,
   type ModelPricing,
   type ProviderAdapterOptions,
-} from './llm-replay.js';
-import { redactValue } from './pipeline.js';
-import type { FaultKind, FaultSpec, Snapshot, Trace } from './schemas.js';
+} from 'production-agent-testing-kit/grading';
 import {
   DEFAULT_REFERENCE_RECORDINGS_REL_PATH,
   REFERENCE_AGENT_MODEL,
@@ -49,7 +46,7 @@ import {
   type AgentToolDefinitionWithMeta,
   type AgentToolRunMeta,
   type AgentUnderTest,
-} from './agent-under-test.js';
+} from 'production-agent-testing-kit/integrations';
 
 /* ------------------------------------------------------------------ */
 /* Built-in Support & Refund Reference Agent                          */

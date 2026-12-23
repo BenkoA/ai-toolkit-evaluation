@@ -1,0 +1,205 @@
+name: 'Production Agent Testing Kit — Eval Gate'
+description: 'Run deterministic or statistical AI agent trajectory evaluations, baseline diffs, sticky PR comments, and report uploads.'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  config:
+    description: 'Path to eval.config.ts (relative to working-directory).'
+    required: true
+  mode:
+    description: 'Evaluation mode: pr or nightly.'
+    required: false
+    default: 'pr'
+  working-directory:
+    description: 'Directory containing package.json and eval config.'
+    required: false
+    default: '.'
+  node-version:
+    description: 'Node.js version to install (>=22.18.0 recommended).'
+    required: false
+    default: '22'
+  enforce-gate:
+    description: 'Fail the action when the release gate verdict is not PASS.'
+    required: false
+    default: 'true'
+  require-real-evidence:
+    description: 'Fail if any evaluated run used simulated/fallback evidence.'
+    required: false
+    default: 'false'
+  out-dir:
+    description: 'Output directory for generated reports (relative to working-directory).'
+    required: false
+    default: 'reports'
+  post-pr-comment:
+    description: 'Post or update a sticky PR diff comment on same-repo pull requests.'
+    required: false
+    default: 'true'
+  baseline-cache:
+    description: 'Restore and save main-branch baseline & results history via actions/cache.'
+    required: false
+    default: 'true'
+
+outputs:
+  report-json:
+    description: 'Path to eval-report.json.'
+    value: ${{ steps.eval.outputs.report-json }}
+  report-html:
+    description: 'Path to eval-report.html.'
+    value: ${{ steps.eval.outputs.report-html }}
+  pr-diff:
+    description: 'Path to pr-diff.md (empty if no baseline was available).'
+    value: ${{ steps.eval.outputs.pr-diff }}
+  verdict:
+    description: 'Gate verdict from eval-report.json (e.g. PASS, FAIL, WARN).'
+    value: ${{ steps.eval.outputs.verdict }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Restore eval baseline & results history
+      if: inputs.baseline-cache == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ inputs.working-directory }}/.eval-cache/${{ inputs.mode }}
+        key: agent-eval-${{ inputs.mode }}-main-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          agent-eval-${{ inputs.mode }}-main-
+
+    - name: Run agent-eval report
+      id: eval
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        EVAL_CONFIG: ${{ inputs.config }}
+        EVAL_MODE: ${{ inputs.mode }}
+        EVAL_OUT_DIR: ${{ inputs.out-dir }}
+        EVAL_ENFORCE_GATE: ${{ inputs.enforce-gate }}
+        EVAL_REQUIRE_REAL_EVIDENCE: ${{ inputs.require-real-evidence }}
+        EVAL_BASELINE_CACHE: ${{ inputs.baseline-cache }}
+      run: |
+        STATE_DIR=".eval-cache/${EVAL_MODE}"
+        mkdir -p "${EVAL_OUT_DIR}" "${STATE_DIR}"
+
+        ARGS=(
+          "--config=${EVAL_CONFIG}"
+          "--mode=${EVAL_MODE}"
+          "--out-dir=${EVAL_OUT_DIR}"
+          "--history=${STATE_DIR}/results-history.json"
+        )
+
+        if [ "${EVAL_ENFORCE_GATE}" = "true" ]; then
+          ARGS+=("--enforce-gate")
+        fi
+        if [ "${EVAL_REQUIRE_REAL_EVIDENCE}" = "true" ]; then
+          ARGS+=("--require-real-evidence")
+        fi
+
+        PR_DIFF_PATH=""
+        if [ "${EVAL_BASELINE_CACHE}" = "true" ] && [ -f "${STATE_DIR}/baseline-report.json" ]; then
+          PR_DIFF_PATH="${EVAL_OUT_DIR}/pr-diff.md"
+          ARGS+=("--baseline=${STATE_DIR}/baseline-report.json")
+          ARGS+=("--pr-diff-out=${PR_DIFF_PATH}")
+        else
+          echo "::warning title=No eval baseline found::No ${EVAL_MODE}-mode baseline restored from cache. Baseline diff was skipped."
+        fi
+
+        set +e
+        npx agent-eval report "${ARGS[@]}"
+        STATUS=$?
+        set -e
+
+        REPORT_JSON="${EVAL_OUT_DIR}/eval-report.json"
+        REPORT_HTML="${EVAL_OUT_DIR}/eval-report.html"
+        VERDICT="UNKNOWN"
+        if [ -f "${REPORT_JSON}" ]; then
+          VERDICT="$(node -e "const r = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')); console.log(r?.gate?.verdict ?? 'UNKNOWN');" "${REPORT_JSON}")"
+        fi
+
+        {
+          echo "report-json=${REPORT_JSON}"
+          echo "report-html=${REPORT_HTML}"
+          echo "pr-diff=${PR_DIFF_PATH}"
+          echo "verdict=${VERDICT}"
+        } >> "${GITHUB_OUTPUT}"
+
+        exit "${STATUS}"
+
+    - name: Promote green main report to baseline
+      if: success() && inputs.baseline-cache == 'true' && github.ref == 'refs/heads/main'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        EVAL_MODE: ${{ inputs.mode }}
+        EVAL_OUT_DIR: ${{ inputs.out-dir }}
+      run: |
+        STATE_DIR=".eval-cache/${EVAL_MODE}"
+        mkdir -p "${STATE_DIR}"
+        cp "${EVAL_OUT_DIR}/eval-report.json" "${STATE_DIR}/baseline-report.json"
+
+    - name: Save eval baseline & results history (main only)
+      if: always() && inputs.baseline-cache == 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ inputs.working-directory }}/.eval-cache/${{ inputs.mode }}
+        key: agent-eval-${{ inputs.mode }}-main-${{ github.run_id }}-${{ github.run_attempt }}
+
+    - name: Upsert sticky PR diff comment
+      if: always() && inputs.post-pr-comment == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/github-script@v7
+      env:
+        DIFF_PATH: ${{ inputs.working-directory }}/${{ inputs.out-dir }}/pr-diff.md
+        EVAL_MODE: ${{ inputs.mode }}
+      with:
+        script: |
+          const fs = require('fs');
+          const diffPath = process.env.DIFF_PATH;
+          const mode = process.env.EVAL_MODE;
+          const marker = '<!-- production-agent-testing-kit:pr-diff -->';
+          const body = fs.existsSync(diffPath)
+            ? fs.readFileSync(diffPath, 'utf8')
+            : `${marker}\n### ⚠️ Agent eval: no baseline\n\nNo ${mode}-mode baseline was available, so regressions vs \`main\` could not be computed. See the job summary and the \`agent-eval-report-${mode}\` artifact for this run's absolute results.`;
+          const { owner, repo } = context.repo;
+          const issue_number = context.issue.number;
+          const comments = await github.paginate(github.rest.issues.listComments, {
+            owner,
+            repo,
+            issue_number,
+          });
+          const existing = comments.find((c) => c.body && c.body.includes(marker));
+          if (existing) {
+            await github.rest.issues.updateComment({
+              owner,
+              repo,
+              comment_id: existing.id,
+              body,
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body,
+            });
+          }
+
+    - name: Upload eval report artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: agent-eval-report-${{ inputs.mode }}
+        if-no-files-found: ignore
+        path: |
+          ${{ inputs.working-directory }}/${{ inputs.out-dir }}/eval-report.html
+          ${{ inputs.working-directory }}/${{ inputs.out-dir }}/trend-dashboard.html
+          ${{ inputs.working-directory }}/${{ inputs.out-dir }}/wilson-calculator.html
+          ${{ inputs.working-directory }}/${{ inputs.out-dir }}/eval-report.json
+          ${{ inputs.working-directory }}/${{ inputs.out-dir }}/eval-report.xml
+          ${{ inputs.working-directory }}/${{ inputs.out-dir }}/eval-summary.md
+          ${{ inputs.working-directory }}/${{ inputs.out-dir }}/pr-diff.md

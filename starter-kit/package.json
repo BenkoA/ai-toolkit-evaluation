@@ -35,90 +35,35 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
-    "./assertions": {
-      "types": "./dist/entries/assertions.d.ts",
-      "import": "./dist/entries/assertions.js",
-      "default": "./dist/entries/assertions.js"
-    },
-    "./stats": {
-      "types": "./dist/entries/stats.d.ts",
-      "import": "./dist/entries/stats.js",
-      "default": "./dist/entries/stats.js"
+    "./schemas": {
+      "types": "./dist/entries/schemas.d.ts",
+      "import": "./dist/entries/schemas.js",
+      "default": "./dist/entries/schemas.js"
     },
     "./faults": {
       "types": "./dist/entries/faults.d.ts",
       "import": "./dist/entries/faults.js",
       "default": "./dist/entries/faults.js"
     },
-    "./pipeline": {
-      "types": "./dist/entries/pipeline.d.ts",
-      "import": "./dist/entries/pipeline.js",
-      "default": "./dist/entries/pipeline.js"
+    "./stats": {
+      "types": "./dist/entries/stats.d.ts",
+      "import": "./dist/entries/stats.js",
+      "default": "./dist/entries/stats.js"
     },
-    "./schemas": {
-      "types": "./dist/schemas.d.ts",
-      "import": "./dist/schemas.js",
-      "default": "./dist/schemas.js"
+    "./grading": {
+      "types": "./dist/entries/grading.d.ts",
+      "import": "./dist/entries/grading.js",
+      "default": "./dist/entries/grading.js"
     },
-    "./harness": {
-      "types": "./dist/harness.d.ts",
-      "import": "./dist/harness.js",
-      "default": "./dist/harness.js"
+    "./integrations": {
+      "types": "./dist/entries/integrations.d.ts",
+      "import": "./dist/entries/integrations.js",
+      "default": "./dist/entries/integrations.js"
     },
-    "./guardrails": {
-      "types": "./dist/guardrails.d.ts",
-      "import": "./dist/guardrails.js",
-      "default": "./dist/guardrails.js"
-    },
-    "./compare": {
-      "types": "./dist/compare.d.ts",
-      "import": "./dist/compare.js",
-      "default": "./dist/compare.js"
-    },
-    "./adapters": {
-      "types": "./dist/adapters.d.ts",
-      "import": "./dist/adapters.js",
-      "default": "./dist/adapters.js"
-    },
-    "./report": {
-      "types": "./dist/report.d.ts",
-      "import": "./dist/report.js",
-      "default": "./dist/report.js"
-    },
-    "./judge": {
-      "types": "./dist/entries/judge.d.ts",
-      "import": "./dist/entries/judge.js",
-      "default": "./dist/entries/judge.js"
-    },
-    "./rag": {
-      "types": "./dist/rag-assertions.d.ts",
-      "import": "./dist/rag-assertions.js",
-      "default": "./dist/rag-assertions.js"
-    },
-    "./wrappers": {
-      "types": "./dist/framework-wrappers.d.ts",
-      "import": "./dist/framework-wrappers.js",
-      "default": "./dist/framework-wrappers.js"
-    },
-    "./simulator": {
-      "types": "./dist/simulator.d.ts",
-      "import": "./dist/simulator.js",
-      "default": "./dist/simulator.js"
-    },
-    "./pr-diff": {
-      "types": "./dist/pr-diff.d.ts",
-      "import": "./dist/pr-diff.js",
-      "default": "./dist/pr-diff.js"
-    },
-    "./cli": {
-      "types": "./dist/cli.d.ts",
-      "import": "./dist/cli.js",
-      "default": "./dist/cli.js"
-    },
-    "./reference-agent": {
-      "types": "./dist/reference-agent.d.ts",
-      "import": "./dist/reference-agent.js",
-      "default": "./dist/reference-agent.js"
+    "./ci": {
+      "types": "./dist/entries/ci.d.ts",
+      "import": "./dist/entries/ci.js",
+      "default": "./dist/entries/ci.js"
     }
   },
   "files": [
@@ -138,6 +83,7 @@
   "scripts": {
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:mutate": "npx --yes -p @stryker-mutator/core -p @stryker-mutator/vitest-runner stryker run",
     "test:watch": "vitest",
     "tutorial": "vitest run examples/tutorial",
     "example": "npm run build --silent && node examples/refund-agent/run.ts",
@@ -148,8 +94,9 @@
     "record": "npm run build --silent && node scripts/record-agent.ts",
     "qa:prepare": "npm run build --silent && node scripts/prepare-qa-labelling.ts",
     "report": "npm run build --silent && node scripts/run-report.ts",
-    "ci:pr": "npm run typecheck && npm run build && npm run check:pii && npm run check:golden && npm run check:judge && npm test && npm run report -- --mode=pr",
+    "ci:pr": "npm run typecheck && npm run build && node scripts/check-pii.ts && node scripts/sync-golden-cases.ts --check && node scripts/check-judge-calibration.ts && npm test && node scripts/run-report.ts --mode=pr",
     "ci:nightly": "npm run build && node scripts/run-report.ts --mode=nightly --enforce-gate",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "build": "tsc && node -e \"import('node:fs').then(fs => fs.chmodSync('dist/cli.js', 0o755))\""
   },

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { renderQaLabellingHtml } from 'production-agent-testing-kit/ci';
 import {
   CachedRubricJudge,
   JUDGE_PROMPT_VERSION,
@@ -10,11 +11,10 @@ import {
   computeQaLabelsHash,
   createFetchJudgeTransport,
   needsJudgeRecalibration,
-  renderQaLabellingHtml,
   type JudgeCalibrationManifest,
   type QaAnnotatorLabelFile,
   type QaLabellingQueueFile,
-} from 'production-agent-testing-kit/judge';
+} from 'production-agent-testing-kit/grading';
 import { prepareQaLabellingQueue } from './prepare-qa-labelling.ts';
 
 export async function runJudgeCalibrationCli(argv: string[], cwd = process.cwd()): Promise<number> {

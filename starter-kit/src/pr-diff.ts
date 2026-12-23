@@ -5,7 +5,7 @@ import type { FailureLayer } from './pipeline.js';
 import type { EvalCaseReport, EvalSuiteReport } from './report.js';
 import type { Priority } from './schemas.js';
 
-export const DEFAULT_STICKY_MARKER = '<!-- agent-eval-pr-diff -->';
+export const DEFAULT_STICKY_MARKER = '<!-- production-agent-testing-kit:pr-diff -->';
 
 const EPS = 1e-9;
 
@@ -31,6 +31,10 @@ export interface CaseRegressionEntry {
   baselinePassRate: number;
   candidatePassRate: number;
   delta: number;
+  baselinePasses?: number;
+  baselineTotal?: number;
+  candidatePasses?: number;
+  candidateTotal?: number;
   baselinePassPowerK: number;
   candidatePassPowerK: number;
   primaryFailureLayer?: FailureLayer;
@@ -57,6 +61,7 @@ export interface PrRegressionDiffReport {
   removedCases: string[];
   newlyBroken: CaseRegressionEntry[];
   newlyFixed: CaseRegressionEntry[];
+  caseComparisons?: CaseRegressionEntry[];
   newlyFlaky: string[];
   blockerRegressions: string[];
   metricsDelta: {
@@ -113,6 +118,10 @@ function toRegressionEntry(
     baselinePassRate: base.passRate,
     candidatePassRate: cand.passRate,
     delta: cand.passRate - base.passRate,
+    baselinePasses: base.passes,
+    baselineTotal: base.total,
+    candidatePasses: cand.passes,
+    candidateTotal: cand.total,
     baselinePassPowerK: casePassPowerK(base),
     candidatePassPowerK: casePassPowerK(cand),
     failureReasons: [...cand.failureReasons],
@@ -206,6 +215,7 @@ export function compareReports(
   const removedCases: string[] = [];
   const newlyBroken: CaseRegressionEntry[] = [];
   const newlyFixed: CaseRegressionEntry[] = [];
+  const caseComparisons: CaseRegressionEntry[] = [];
   const newlyFlaky: string[] = [];
   const blockerRegressions: string[] = [];
   let sharedCases = 0;
@@ -237,10 +247,13 @@ export function compareReports(
       cand.passRate - base.passRate >= regressionThresholdPts - EPS &&
       cand.passRate > base.passRate + EPS;
 
+    const entry = toRegressionEntry(base, cand);
+    caseComparisons.push(entry);
+
     if (wasFullPassNowFails || droppedPastThreshold) {
-      newlyBroken.push(toRegressionEntry(base, cand));
+      newlyBroken.push(entry);
     } else if (wasFailingNowFullPass || improvedPastThreshold) {
-      newlyFixed.push(toRegressionEntry(base, cand));
+      newlyFixed.push(entry);
     }
 
     if (
@@ -264,6 +277,13 @@ export function compareReports(
 
   newlyFixed.sort((a, b) => {
     if (Math.abs(b.delta - a.delta) > EPS) return b.delta - a.delta;
+    return a.id.localeCompare(b.id);
+  });
+
+  caseComparisons.sort((a, b) => {
+    if (Math.abs(a.delta - b.delta) > EPS) return a.delta - b.delta;
+    const pDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+    if (pDiff !== 0) return pDiff;
     return a.id.localeCompare(b.id);
   });
 
@@ -304,6 +324,7 @@ export function compareReports(
     removedCases,
     newlyBroken,
     newlyFixed,
+    caseComparisons,
     newlyFlaky,
     blockerRegressions,
     metricsDelta,
@@ -407,6 +428,43 @@ export function renderPrDiffCommentMarkdown(
     );
   }
 
+  lines.push('', '### Top 3 Regressions vs Baseline', '');
+
+  if (diff.newlyBroken.length === 0) {
+    lines.push('No regressions detected.');
+  } else {
+    const topRegressions = [...diff.newlyBroken]
+      .sort((a, b) => {
+        if (Math.abs(a.delta - b.delta) > EPS) return a.delta - b.delta;
+        const pDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+        if (pDiff !== 0) return pDiff;
+        return a.id.localeCompare(b.id);
+      })
+      .slice(0, 3);
+
+    topRegressions.forEach((entry, index) => {
+      const label =
+        entry.title && entry.title !== entry.id
+          ? `\`${escapeMarkdownInline(entry.id)}\` — ${escapeMarkdownInline(entry.title)}`
+          : `\`${escapeMarkdownInline(entry.id)}\``;
+      const countsText =
+        entry.baselinePasses !== undefined &&
+        entry.baselineTotal !== undefined &&
+        entry.candidatePasses !== undefined &&
+        entry.candidateTotal !== undefined
+          ? ` (${entry.baselinePasses}/${entry.baselineTotal} -> ${entry.candidatePasses}/${entry.candidateTotal})`
+          : '';
+      const reason = entry.failureReasons[0]
+        ? escapeMarkdownInline(entry.failureReasons[0])
+        : entry.remediation
+          ? escapeMarkdownInline(entry.remediation)
+          : 'Inspect failing trace and assertion output.';
+      lines.push(
+        `${index + 1}. **${label}** [\`${escapeMarkdownInline(entry.priority)}\`]: ${formatPct(entry.baselinePassRate)} -> ${formatPct(entry.candidatePassRate)} (**${formatSignedPts(entry.delta)}**)${countsText} — ${reason}`,
+      );
+    });
+  }
+
   lines.push(
     '',
     '### KPI Deltas',
@@ -420,7 +478,20 @@ export function renderPrDiffCommentMarkdown(
     `| p95 Latency | ${formatSignedMs(diff.metricsDelta.p95LatencyDeltaMs)} |`,
   );
 
-  lines.push('', '### Regressed Cases (Actionable Blame)', '');
+  const comparisonCases =
+    diff.caseComparisons && diff.caseComparisons.length > 0
+      ? diff.caseComparisons
+      : [...diff.newlyBroken, ...diff.newlyFixed];
+  const detailCount = diff.sharedCases > 0 ? diff.sharedCases : comparisonCases.length;
+
+  lines.push(
+    '',
+    '<details>',
+    `<summary>Full per-case comparison (${detailCount} ${detailCount === 1 ? 'case' : 'cases'})</summary>`,
+    '',
+    '### Regressed Cases (Actionable Blame)',
+    '',
+  );
 
   if (diff.newlyBroken.length === 0) {
     lines.push('No newly broken or regressed cases.');
@@ -446,6 +517,35 @@ export function renderPrDiffCommentMarkdown(
       );
     }
   }
+
+  if (comparisonCases.length > 0) {
+    lines.push(
+      '',
+      '### All Compared Cases',
+      '',
+      '| Case | Priority | Baseline | PR | Delta |',
+      '| --- | --- | ---: | ---: | ---: |',
+    );
+    for (const entry of comparisonCases) {
+      const caseLabel =
+        entry.title && entry.title !== entry.id
+          ? `\`${escapeMarkdownCell(entry.id)}\` — ${escapeMarkdownCell(entry.title)}`
+          : `\`${escapeMarkdownCell(entry.id)}\``;
+      const baseCell =
+        entry.baselinePasses !== undefined && entry.baselineTotal !== undefined
+          ? `${formatPct(entry.baselinePassRate)} (${entry.baselinePasses}/${entry.baselineTotal})`
+          : formatPct(entry.baselinePassRate);
+      const candCell =
+        entry.candidatePasses !== undefined && entry.candidateTotal !== undefined
+          ? `${formatPct(entry.candidatePassRate)} (${entry.candidatePasses}/${entry.candidateTotal})`
+          : formatPct(entry.candidatePassRate);
+      lines.push(
+        `| ${caseLabel} | ${escapeMarkdownCell(entry.priority)} | ${baseCell} | ${candCell} | ${formatSignedPts(entry.delta)} |`,
+      );
+    }
+  }
+
+  lines.push('', '</details>');
 
   if (diff.newlyFixed.length > 0) {
     lines.push('', '### Newly Fixed / Improved Cases', '');
@@ -483,3 +583,6 @@ export function renderPrDiffCommentMarkdown(
 
   return lines.join('\n') + '\n';
 }
+
+/** Convenience alias for `renderPrDiffCommentMarkdown`. */
+export const renderPrDiffMarkdown = renderPrDiffCommentMarkdown;

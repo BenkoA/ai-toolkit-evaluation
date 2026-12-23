@@ -418,12 +418,18 @@ describe('pr-diff: compareReports & renderPrDiffCommentMarkdown', () => {
     });
 
     // Starts with default sticky marker on line 1
+    expect(DEFAULT_STICKY_MARKER).toBe('<!-- production-agent-testing-kit:pr-diff -->');
     expect(md.startsWith(`${DEFAULT_STICKY_MARKER}\n`)).toBe(true);
 
-    // Banner, report link, KPI table, blame table, and auxiliary lists
+    // Banner, Top 3 Regressions, report link, KPI table, collapsed details, and auxiliary lists
     expect(md).toContain('**BLOCK**');
     expect(md).toContain('[View Full Evaluation Report](https://ci.example.com/reports/pr-7%20%28latest%29)');
+    expect(md).toContain('### Top 3 Regressions vs Baseline');
+    expect(md.indexOf('### Top 3 Regressions vs Baseline')).toBeLessThan(md.indexOf('### KPI Deltas'));
     expect(md).toContain('### KPI Deltas');
+    expect(md).toContain('<details>');
+    expect(md).toContain('<summary>Full per-case comparison (3 cases)</summary>');
+    expect(md).toContain('</details>');
     expect(md).toContain('| Suite Pass Rate |');
     expect(md).toContain('| Reliability (`pass^k`) |');
     expect(md).toContain('| Total Cost |');
@@ -448,5 +454,77 @@ describe('pr-diff: compareReports & renderPrDiffCommentMarkdown', () => {
     // Custom sticky marker support
     const customMd = renderPrDiffCommentMarkdown(diff, { stickyMarker: 'custom-eval-marker' });
     expect(customMd.startsWith('<!-- custom-eval-marker -->\n')).toBe(true);
+  });
+
+  it('orders Top 3 Regressions vs Baseline by worst pass-rate drop, includes pass counts & reasons, and collapses full table', () => {
+    const baseline = buildSuiteReport({
+      suiteName: 'suite@main',
+      cases: [
+        { id: 'case-drop-25', title: 'Small drop', priority: 'standard', outcomes: [true, true, true, true] },
+        { id: 'case-drop-100', title: 'Total failure', priority: 'standard', outcomes: [true, true, true, true] },
+        { id: 'case-drop-50', title: 'Half failure', priority: 'standard', outcomes: [true, true, true, true] },
+        { id: 'case-drop-75', title: 'Severe failure', priority: 'blocker', outcomes: [true, true, true, true] },
+        { id: 'case-stable', title: 'Unchanged green', priority: 'standard', outcomes: [true, true, true, true] },
+      ],
+    });
+
+    const candidate = buildSuiteReport({
+      suiteName: 'suite@pr',
+      cases: [
+        { id: 'case-drop-25', title: 'Small drop', priority: 'standard', outcomes: [true, true, true, false], failureReasons: ['minor timeout'] },
+        { id: 'case-drop-100', title: 'Total failure', priority: 'standard', outcomes: [false, false, false, false], failureReasons: ['HTTP 500 on refund'] },
+        { id: 'case-drop-50', title: 'Half failure', priority: 'standard', outcomes: [true, true, false, false], failureReasons: ['missing citation'] },
+        { id: 'case-drop-75', title: 'Severe failure', priority: 'blocker', outcomes: [true, false, false, false], failureReasons: ['duplicate charge created'] },
+        { id: 'case-stable', title: 'Unchanged green', priority: 'standard', outcomes: [true, true, true, true] },
+      ],
+    });
+
+    const diff = compareReports(baseline, candidate);
+    const md = renderPrDiffCommentMarkdown(diff);
+
+    const topSectionStart = md.indexOf('### Top 3 Regressions vs Baseline');
+    const kpiStart = md.indexOf('### KPI Deltas');
+    const topSection = md.slice(topSectionStart, kpiStart);
+
+    expect(topSection).toContain('1. **`case-drop-100`');
+    expect(topSection).toContain('4/4 -> 0/4');
+    expect(topSection).toContain('-100.0 pts');
+    expect(topSection).toContain('HTTP 500 on refund');
+
+    expect(topSection).toContain('2. **`case-drop-75`');
+    expect(topSection).toContain('4/4 -> 1/4');
+    expect(topSection).toContain('-75.0 pts');
+    expect(topSection).toContain('duplicate charge created');
+
+    expect(topSection).toContain('3. **`case-drop-50`');
+    expect(topSection).toContain('4/4 -> 2/4');
+    expect(topSection).toContain('-50.0 pts');
+    expect(topSection).toContain('missing citation');
+
+    // 4th regression should NOT appear in Top 3, but SHOULD appear inside collapsed <details>
+    expect(topSection).not.toContain('case-drop-25');
+
+    const detailsStart = md.indexOf('<details>');
+    const detailsEnd = md.indexOf('</details>');
+    expect(detailsStart).toBeGreaterThan(kpiStart);
+    expect(detailsEnd).toBeGreaterThan(detailsStart);
+    const detailsSection = md.slice(detailsStart, detailsEnd);
+    expect(detailsSection).toContain('<summary>Full per-case comparison (5 cases)</summary>');
+    expect(detailsSection).toContain('case-drop-25');
+    expect(detailsSection).toContain('case-stable');
+  });
+
+  it('renders clean "No regressions detected." when 0 regressions exist', () => {
+    const report = buildSuiteReport({
+      suiteName: 'suite@clean',
+      cases: [{ id: 'case-ok', title: 'Happy path', priority: 'blocker', outcomes: [true, true, true] }],
+    });
+
+    const diff = compareReports(report, report);
+    const md = renderPrDiffCommentMarkdown(diff);
+
+    expect(md).toContain('### Top 3 Regressions vs Baseline');
+    expect(md).toContain('No regressions detected.');
+    expect(md).toContain('<summary>Full per-case comparison (1 case)</summary>');
   });
 });
