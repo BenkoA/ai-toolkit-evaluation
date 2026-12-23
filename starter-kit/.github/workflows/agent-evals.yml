@@ -5,6 +5,14 @@
 #   so paths (`working-directory: starter-kit`, `starter-kit/package-lock.json`, `starter-kit/reports/`) resolve from repo root.
 # - Standalone repo layout (if `starter-kit/` itself is your git root): remove `working-directory: starter-kit`
 #   and strip the `starter-kit/` prefix from `cache-dependency-path`, `.eval-cache`, and `upload-artifact` `path`.
+#
+# Baseline & history persistence:
+# - PR/push mode and nightly mode keep SEPARATE state under `.eval-cache/pr/` and `.eval-cache/nightly/`
+#   so a PR report is never diffed against a nightly (multi-run, live-evidence) baseline.
+# - The report script reads AND writes `--history=` directly inside `.eval-cache/<mode>/` (no copy step, no
+#   filename drift). Cache keys are unique per run (`run_id` + `run_attempt`) because `actions/cache` never
+#   overwrites an existing key; restores use the newest entry matching the `agent-eval-<mode>-main-` prefix.
+# - State is only SAVED from `main` (push or nightly). PRs restore it read-only.
 
 name: Agent Trajectory Evals
 
@@ -23,6 +31,10 @@ permissions:
   pull-requests: write
   checks: write
 
+concurrency:
+  group: agent-evals-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pr-gate:
     name: PR Gate — Deterministic Trajectory, PII & Schema Checks ($0 API)
@@ -31,6 +43,10 @@ jobs:
     defaults:
       run:
         working-directory: starter-kit
+    env:
+      EVAL_STATE_DIR: .eval-cache/pr
+      # Same-repo PRs and pushes get a writable token; fork PRs only get a read-only one.
+      CAN_WRITE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
     steps:
       - uses: actions/checkout@v4
@@ -41,14 +57,14 @@ jobs:
           cache: 'npm'
           cache-dependency-path: starter-kit/package-lock.json
 
-      - name: Restore eval baseline & results history cache
-        uses: actions/cache@v4
+      - name: Restore PR-mode eval baseline & results history
+        id: restore-state
+        uses: actions/cache/restore@v4
         with:
-          path: starter-kit/.eval-cache
-          key: agent-eval-baseline-${{ github.ref_name }}-${{ github.sha }}
+          path: starter-kit/.eval-cache/pr
+          key: agent-eval-pr-main-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            agent-eval-baseline-main-
-            agent-eval-baseline-
+            agent-eval-pr-main-
 
       - name: Install dependencies
         run: npm ci
@@ -74,30 +90,40 @@ jobs:
       - name: Generate eval dashboard, PR diff & GitHub Job Summary (PR mode)
         shell: bash
         run: |
-          mkdir -p reports .eval-cache
-          if [ -f .eval-cache/results_history.json ]; then
-            cp .eval-cache/results_history.json reports/results_history.json
-          fi
-          if [ -f .eval-cache/baseline-report.json ]; then
-            npm run report -- --mode=pr --enforce-gate --baseline=.eval-cache/baseline-report.json --pr-diff-out=reports/pr-diff.md
+          mkdir -p reports "$EVAL_STATE_DIR"
+          if [ -f "$EVAL_STATE_DIR/baseline-report.json" ]; then
+            npm run report -- --mode=pr --enforce-gate \
+              --history="$EVAL_STATE_DIR/results-history.json" \
+              --baseline="$EVAL_STATE_DIR/baseline-report.json" \
+              --pr-diff-out=reports/pr-diff.md
           else
-            npm run report -- --mode=pr --enforce-gate
+            echo "::warning title=No eval baseline found::No PR-mode baseline restored from cache (first run, or cache evicted after 7 days idle). The PR diff was skipped; it will be available after the next green push to main."
+            {
+              echo "### ⚠️ No eval baseline"
+              echo ""
+              echo "No PR-mode baseline was restored, so regressions vs \`main\` could not be computed for this run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            npm run report -- --mode=pr --enforce-gate \
+              --history="$EVAL_STATE_DIR/results-history.json"
           fi
 
-      - name: Update cached baseline on main push
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Promote green main report to PR-mode baseline
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
-          mkdir -p .eval-cache
-          if [ -f reports/eval-report.json ]; then
-            cp reports/eval-report.json .eval-cache/baseline-report.json
-          fi
-          if [ -f reports/results_history.json ]; then
-            cp reports/results_history.json .eval-cache/results_history.json
-          fi
+          mkdir -p "$EVAL_STATE_DIR"
+          cp reports/eval-report.json "$EVAL_STATE_DIR/baseline-report.json"
+
+      - name: Save PR-mode eval baseline & results history (main only)
+        # always(): history of failing main runs is still valuable trend data.
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: starter-kit/.eval-cache/pr
+          key: agent-eval-pr-main-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Publish JUnit eval results to Checks tab
-        if: always()
+        if: always() && env.CAN_WRITE == 'true'
         uses: dorny/test-reporter@v1
         with:
           name: Agent Eval JUnit Report
@@ -106,15 +132,16 @@ jobs:
           fail-on-error: false
 
       - name: Upsert sticky PR diff comment
-        if: always() && github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request' && env.CAN_WRITE == 'true'
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
             const diffPath = 'starter-kit/reports/pr-diff.md';
-            if (!fs.existsSync(diffPath)) return;
-            const body = fs.readFileSync(diffPath, 'utf8');
             const marker = '<!-- production-agent-testing-kit:pr-diff -->';
+            const body = fs.existsSync(diffPath)
+              ? fs.readFileSync(diffPath, 'utf8')
+              : `${marker}\n### ⚠️ Agent eval: no baseline\n\nNo PR-mode baseline was available (first run on \`main\`, or the cache was evicted after 7 days idle), so regressions vs \`main\` could not be computed. See the job summary and the \`agent-eval-report-pr\` artifact for this run's absolute results.`;
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
             const comments = await github.paginate(github.rest.issues.listComments, {
@@ -160,6 +187,8 @@ jobs:
     defaults:
       run:
         working-directory: starter-kit
+    env:
+      EVAL_STATE_DIR: .eval-cache/nightly
 
     steps:
       - uses: actions/checkout@v4
@@ -170,14 +199,13 @@ jobs:
           cache: 'npm'
           cache-dependency-path: starter-kit/package-lock.json
 
-      - name: Restore eval baseline & results history cache
-        uses: actions/cache@v4
+      - name: Restore nightly eval baseline & results history
+        uses: actions/cache/restore@v4
         with:
-          path: starter-kit/.eval-cache
-          key: agent-eval-baseline-${{ github.ref_name }}-${{ github.sha }}
+          path: starter-kit/.eval-cache/nightly
+          key: agent-eval-nightly-main-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            agent-eval-baseline-main-
-            agent-eval-baseline-
+            agent-eval-nightly-main-
 
       - name: Install dependencies
         run: npm ci
@@ -189,19 +217,30 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          mkdir -p reports .eval-cache
-          if [ -f .eval-cache/results_history.json ]; then
-            cp .eval-cache/results_history.json reports/results_history.json
-          fi
-          npm run ci:nightly
-          if [ -f reports/eval-report.json ]; then
-            cp reports/eval-report.json .eval-cache/baseline-report.json
-          fi
-          if [ -f reports/results_history.json ]; then
-            cp reports/results_history.json .eval-cache/results_history.json
+          mkdir -p reports "$EVAL_STATE_DIR"
+          if [ -f "$EVAL_STATE_DIR/baseline-report.json" ]; then
+            npm run ci:nightly -- \
+              --history="$EVAL_STATE_DIR/results-history.json" \
+              --baseline="$EVAL_STATE_DIR/baseline-report.json" \
+              --pr-diff-out=reports/nightly-drift.md
+          else
+            echo "::warning title=No nightly baseline found::No nightly baseline restored (first run, or cache evicted). Drift vs the previous nightly run was not computed."
+            npm run ci:nightly -- --history="$EVAL_STATE_DIR/results-history.json"
           fi
 
-      - name: Upload Nightly eval report artifacts (HTML, calculator, JSON, JUnit XML)
+      - name: Promote green nightly report to nightly baseline
+        if: success() && github.ref == 'refs/heads/main'
+        shell: bash
+        run: cp reports/eval-report.json "$EVAL_STATE_DIR/baseline-report.json"
+
+      - name: Save nightly eval baseline & results history (main only)
+        if: always() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: starter-kit/.eval-cache/nightly
+          key: agent-eval-nightly-main-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload Nightly eval report artifacts (HTML, calculator, JSON, JUnit XML, drift)
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -213,3 +252,4 @@ jobs:
             starter-kit/reports/eval-report.json
             starter-kit/reports/eval-report.xml
             starter-kit/reports/eval-summary.md
+            starter-kit/reports/nightly-drift.md
