@@ -1,4 +1,8 @@
 node_modules/
 dist/
 reports/
+coverage/
+.eval-cache/
+.env
+*.tgz
 *.tsbuildinfo

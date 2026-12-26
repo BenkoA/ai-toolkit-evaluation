@@ -72,6 +72,14 @@ const digitCount = (s: string) => s.replace(/\D/g, "").length;
 /** Order matters: more specific rules run first. */
 export const DEFAULT_RULES: RedactionRule[] = [
   {
+    name: "PEM_KEY",
+    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  },
+  {
+    name: "JWT",
+    pattern: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+  },
+  {
     name: "SECRET",
     pattern:
       /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b|\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bxox[baprs]-[A-Za-z0-9-]{16,}\b|\bAIza[0-9A-Za-z_-]{35}\b/g,
@@ -91,7 +99,7 @@ export const DEFAULT_RULES: RedactionRule[] = [
  * without matching benign counters or IDs (`inputTokens`, `outputTokens`, `orderId`, `customerEmail`, `idempotencyKey`).
  */
 export const SENSITIVE_KEYS =
-  /^(?:password|passwd|secret|token|authorization|auth|cookie|ssn|cvv|card[_-]?number|iban|(?:x[_-])?api[_-]?key|private[_-]?key|secret[_-]?key|access[_-]?key|(?:.+[_-]|[a-z0-9]+)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|secret[_-]?key|access[_-]?key))$/i;
+  /^(?!(?:next[_-]?page[_-]?token|page[_-]?token|continuation[_-]?token|max[_-]?tokens?|prompt[_-]?tokens|completion[_-]?tokens)$)(?:password|passwd|secret|token|authorization|auth|cookie|ssn|cvv|card[_-]?number|iban|(?:x[_-])?api[_-]?key|private[_-]?key|secret[_-]?key|access[_-]?key|(?:.+[_-]|[a-z0-9]+)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|secret[_-]?key|access[_-]?key))$/i;
 
 class Redactor {
   readonly counts: Record<string, number> = {};

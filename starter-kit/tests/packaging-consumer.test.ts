@@ -69,12 +69,25 @@ describe('Clean-Room Consumer Packaging Test (npm pack -> isolated install)', ()
     });
     expect(version.trim()).toBe('0.1.0');
 
-    // 2. Scaffold external project
-    const initOut = execFileSync(process.execPath, [cliBin, 'init', '--dir=.'], {
+    // 2. Scaffold external project (level 2 includes Day-1 green eval.config.ts)
+    const initOut = execFileSync(process.execPath, [cliBin, 'init', '--dir=.', '--level=2'], {
       cwd: consumerDir,
       encoding: 'utf8',
     });
     expect(initOut).toContain('evals/agent.eval.test.ts');
+    expect(initOut).toContain('Next steps:');
+
+    // Verify packed examples exclude monorepo-only reference-suite/ and include rag-support-agent/
+    expect(existsSync(join(pkgDest, 'examples/reference-suite'))).toBe(false);
+    expect(existsSync(join(pkgDest, 'examples/rag-support-agent/rag-agent.eval.test.ts'))).toBe(true);
+
+    // Run scaffolded level-2 eval.config.ts with space-separated flags & NO --target override (must SHIP Day 1)
+    const l2Out = execFileSync(
+      process.execPath,
+      [cliBin, 'report', '--config', 'eval.config.ts', '--out-dir', 'reports-l2', '--enforce-gate'],
+      { cwd: consumerDir, encoding: 'utf8' },
+    );
+    expect(l2Out).toContain('SHIP');
 
     // 3. Copy shipped eval.config.example.ts + verify all 7 subpath exports under strict tsc + agent-eval report
     cpSync(join(pkgDest, 'eval.config.example.ts'), join(consumerDir, 'eval.config.ts'));
@@ -109,9 +122,10 @@ describe('Clean-Room Consumer Packaging Test (npm pack -> isolated install)', ()
     );
     execFileSync(process.execPath, [tscBin, '--noEmit'], { cwd: consumerDir, encoding: 'utf8' });
 
+    // Run eval.config.example.ts WITHOUT --target override — must SHIP on Day 1 (18/18 => 82.4% >= 80%)
     execFileSync(
       process.execPath,
-      [cliBin, 'report', '--config=eval.config.ts', '--out-dir=reports', '--target=0.2', '--enforce-gate'],
+      [cliBin, 'report', '--config=eval.config.ts', '--out-dir=reports', '--enforce-gate'],
       { cwd: consumerDir, encoding: 'utf8' },
     );
     for (const file of [

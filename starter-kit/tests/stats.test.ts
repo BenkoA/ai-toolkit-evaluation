@@ -190,4 +190,35 @@ describe('Wilson Score Property Invariants (src/stats.ts)', () => {
     expect(() => statsPkg.spearmanCorrelation([1, 2], [1])).toThrow(RangeError);
     expect(() => statsPkg.spearmanCorrelation([1], [1])).toThrow(RangeError);
   });
+
+  it('guards evaluateMultiRun/evaluateSequential inputs and supports bounded concurrency', async () => {
+    await expect(evaluateMultiRun(async () => {}, 0)).rejects.toThrow(RangeError);
+    await expect(evaluateMultiRun(async () => {}, 1.5)).rejects.toThrow(RangeError);
+    await expect(evaluateMultiRun(async () => {}, 3, -0.1)).rejects.toThrow(RangeError);
+    await expect(evaluateMultiRun(async () => {}, 3, 1.1)).rejects.toThrow(RangeError);
+    await expect(evaluateMultiRun(async () => {}, 3, 0.5, 0.95, 0)).rejects.toThrow(RangeError);
+
+    await expect(evaluateSequential(async () => {}, 0, 5)).rejects.toThrow(RangeError);
+    await expect(evaluateSequential(async () => {}, 5, 3)).rejects.toThrow(RangeError);
+
+    let inFlight = 0;
+    let peak = 0;
+    const report = await evaluateMultiRun(
+      async (idx) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await new Promise((r) => setTimeout(r, 15));
+        inFlight--;
+        if (idx === 1 || idx === 3) throw new Error(`boom-${idx}`);
+      },
+      5,
+      0.1,
+      0.95,
+      2,
+    );
+    expect(peak).toBeLessThanOrEqual(2);
+    expect(peak).toBe(2);
+    expect(report.successes).toBe(3);
+    expect(report.errors).toEqual(['Run 2: boom-1', 'Run 4: boom-3']);
+  });
 });

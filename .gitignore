@@ -159,3 +159,6 @@ vite.config.ts.timestamp-*
 # Evaluation coverage & CI baseline cache
 coverage/
 .eval-cache/
+
+# Local GTM notes & raw research dumps (not published to GitHub)
+.local-gtm/

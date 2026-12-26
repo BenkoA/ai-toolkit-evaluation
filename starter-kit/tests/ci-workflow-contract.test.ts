@@ -126,14 +126,31 @@ describe('CI workflow ↔ report script contract', () => {
     expect(actionYml).toContain('--history=');
     expect(actionYml).toContain('--config=');
     expect(actionYml).toMatch(/head\.repo\.full_name == github\.repository/);
+    // Security & Day-1 usability guarantees
+    expect(actionYml).not.toMatch(/\bnpx agent-eval\b/);
+    expect(actionYml).toContain('production-agent-testing-kit');
+    expect(actionYml).toContain('npm ci');
+    expect(actionYml).toContain('SHIP');
+    expect(actionYml).toContain('BLOCK');
   });
 
-  it('provides a provenance-enabled release workflow and valid changesets config', () => {
+  it('provides a provenance-enabled release workflow, safe dry_run default, and workspace root package.json', () => {
     const releasePath = resolve(kitRoot, '../.github/workflows/release.yml');
     expect(existsSync(releasePath)).toBe(true);
     const releaseYml = readFileSync(releasePath, 'utf8');
     expect(releaseYml).toMatch(/id-token:\s*write/);
     expect(releaseYml).toContain('npm publish --provenance');
+    expect(releaseYml).toMatch(/dry_run:[\s\S]*?default:\s*true/);
+    expect(releaseYml).toContain('MAJOR_TAG=');
+
+    const rootPkgPath = resolve(kitRoot, '../package.json');
+    expect(existsSync(rootPkgPath)).toBe(true);
+    const rootPkg = JSON.parse(readFileSync(rootPkgPath, 'utf8')) as {
+      private?: boolean;
+      workspaces?: string[];
+    };
+    expect(rootPkg.private).toBe(true);
+    expect(rootPkg.workspaces).toContain('starter-kit');
 
     const changesetConfigPath = resolve(kitRoot, '../.changeset/config.json');
     expect(existsSync(changesetConfigPath)).toBe(true);

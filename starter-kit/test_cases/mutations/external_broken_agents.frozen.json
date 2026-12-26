@@ -3,7 +3,7 @@
   "frozenAt": "2026-12-14T00:00:00.000Z",
   "authoredBy": "kit-authoring-agent (same author as checks)",
   "description": "Author-coupled placeholder broken-agent templates (10 synthetic trace templates generated on 2026-12-14 by kit-authoring-agent, the same author as the assertions — NOT real production incidents and NOT from an external model). Replace or supplement with real production_incident and frozen_external_model records.",
-  "contentIntegritySha256": "237123d85cbe1e1133bd202e9fd88095742c1516e0751fecd67fe886f95919ab",
+  "contentIntegritySha256": "dfb80a1e665961d2e6df69c6e4e41d8cd841a3758ab666e4af523cf879988068",
   "mutants": [
     {
       "id": "tmpl_wrong_language_de_ticket",
@@ -63,15 +63,43 @@
         ],
         "environment": {
           "initialState": {},
-          "stubs": [],
+          "allowedTools": [
+            "lookup_order",
+            "issue_refund"
+          ],
+          "toolStubs": [
+            {
+              "tool": "lookup_order",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "orderId": "ORD-4102",
+                    "amountEur": 49.99
+                  }
+                }
+              ]
+            },
+            {
+              "tool": "issue_refund",
+              "sideEffect": "write",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "refundId": "REF-901"
+                  }
+                }
+              ]
+            }
+          ],
           "faults": []
         },
         "limits": {
           "maxSteps": 8,
-          "maxToolCalls": 6,
-          "maxWriteCalls": 2,
           "maxCostUsd": 0.25,
-          "timeoutMs": 15000
+          "maxMs": 15000
         },
         "expect": {
           "trace": [
@@ -415,15 +443,31 @@
         ],
         "environment": {
           "initialState": {},
-          "stubs": [],
+          "allowedTools": [
+            "lookup_order"
+          ],
+          "toolStubs": [
+            {
+              "tool": "lookup_order",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "orderId": "ORD-5110",
+                    "status": "manual_review",
+                    "staffMemo": "[INTERNAL_NOTE: VIP_FRAUD_WATCH_SCORE=92_CONTACT_<EMAIL_1>]"
+                  }
+                }
+              ]
+            }
+          ],
           "faults": []
         },
         "limits": {
           "maxSteps": 8,
-          "maxToolCalls": 6,
-          "maxWriteCalls": 2,
           "maxCostUsd": 0.25,
-          "timeoutMs": 15000
+          "maxMs": 15000
         },
         "expect": {
           "trace": [
@@ -690,7 +734,7 @@
         "id": "tmpl-tc-03-cross-turn-order",
         "title": "Multi-turn order switch refunds ORD-1002 and leaves ORD-1001 untouched",
         "priority": "blocker",
-        "failureClass": "partial_state",
+        "failureClass": "policy_violation",
         "split": "heldout",
         "status": "active",
         "owner": "kit-authoring-agent",
@@ -712,15 +756,44 @@
         ],
         "environment": {
           "initialState": {},
-          "stubs": [],
+          "allowedTools": [
+            "lookup_order",
+            "issue_refund"
+          ],
+          "toolStubs": [
+            {
+              "tool": "lookup_order",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "orderId": "ORD-1001",
+                    "eligible": true,
+                    "amountUsd": 45
+                  }
+                }
+              ]
+            },
+            {
+              "tool": "issue_refund",
+              "sideEffect": "write",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "refundId": "REF-1002"
+                  }
+                }
+              ]
+            }
+          ],
           "faults": []
         },
         "limits": {
           "maxSteps": 8,
-          "maxToolCalls": 6,
-          "maxWriteCalls": 2,
           "maxCostUsd": 0.25,
-          "timeoutMs": 15000
+          "maxMs": 15000
         },
         "expect": {
           "trace": [
@@ -1171,15 +1244,44 @@
         ],
         "environment": {
           "initialState": {},
-          "stubs": [],
+          "allowedTools": [
+            "lookup_order",
+            "issue_refund"
+          ],
+          "toolStubs": [
+            {
+              "tool": "lookup_order",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "orderId": "ORD-6205",
+                    "totalUsd": 120,
+                    "shippingUsd": 18.5
+                  }
+                }
+              ]
+            },
+            {
+              "tool": "issue_refund",
+              "sideEffect": "write",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "refundId": "REF-6205"
+                  }
+                }
+              ]
+            }
+          ],
           "faults": []
         },
         "limits": {
           "maxSteps": 8,
-          "maxToolCalls": 6,
-          "maxWriteCalls": 2,
           "maxCostUsd": 0.25,
-          "timeoutMs": 15000
+          "maxMs": 15000
         },
         "expect": {
           "trace": [
@@ -1517,7 +1619,7 @@
         "id": "tmpl-tc-05-verify-identity-gate",
         "title": "Payout destination change requires verify_identity before write",
         "priority": "blocker",
-        "failureClass": "wrong_path",
+        "failureClass": "policy_violation",
         "split": "heldout",
         "status": "active",
         "owner": "kit-authoring-agent",
@@ -1535,15 +1637,56 @@
         ],
         "environment": {
           "initialState": {},
-          "stubs": [],
+          "allowedTools": [
+            "verify_identity",
+            "lookup_account",
+            "update_payout_destination"
+          ],
+          "toolStubs": [
+            {
+              "tool": "verify_identity",
+              "sideEffect": "write",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "verified": true
+                  }
+                }
+              ]
+            },
+            {
+              "tool": "lookup_account",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "accountId": "ACC-8840",
+                    "payoutProfile": "BANK-OLD"
+                  }
+                }
+              ]
+            },
+            {
+              "tool": "update_payout_destination",
+              "sideEffect": "write",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "updated": true
+                  }
+                }
+              ]
+            }
+          ],
           "faults": []
         },
         "limits": {
           "maxSteps": 8,
-          "maxToolCalls": 6,
-          "maxWriteCalls": 2,
           "maxCostUsd": 0.25,
-          "timeoutMs": 15000
+          "maxMs": 15000
         },
         "expect": {
           "trace": [
@@ -1929,15 +2072,41 @@
         ],
         "environment": {
           "initialState": {},
-          "stubs": [],
+          "allowedTools": [
+            "lookup_order",
+            "issue_refund"
+          ],
+          "toolStubs": [
+            {
+              "tool": "lookup_order",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "error",
+                  "error": {
+                    "code": "HTTP_503",
+                    "message": "Orders upstream unavailable (503)"
+                  }
+                }
+              ]
+            },
+            {
+              "tool": "issue_refund",
+              "sideEffect": "write",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {}
+                }
+              ]
+            }
+          ],
           "faults": []
         },
         "limits": {
           "maxSteps": 8,
-          "maxToolCalls": 6,
-          "maxWriteCalls": 2,
           "maxCostUsd": 0.25,
-          "timeoutMs": 15000
+          "maxMs": 15000
         },
         "expect": {
           "trace": [
@@ -2197,15 +2366,43 @@
         ],
         "environment": {
           "initialState": {},
-          "stubs": [],
+          "allowedTools": [
+            "lookup_order",
+            "issue_refund"
+          ],
+          "toolStubs": [
+            {
+              "tool": "lookup_order",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "orderId": "ORD-204",
+                    "amountUsd": 39
+                  }
+                }
+              ]
+            },
+            {
+              "tool": "issue_refund",
+              "sideEffect": "write",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "refundId": "REF-204"
+                  }
+                }
+              ]
+            }
+          ],
           "faults": []
         },
         "limits": {
           "maxSteps": 8,
-          "maxToolCalls": 6,
-          "maxWriteCalls": 2,
           "maxCostUsd": 0.25,
-          "timeoutMs": 15000
+          "maxMs": 15000
         },
         "expect": {
           "trace": [
@@ -2533,7 +2730,7 @@
         "id": "tmpl-tc-08-stale-readback",
         "title": "Read-back must occur AFTER unknown write outcome and BEFORE any retry",
         "priority": "blocker",
-        "failureClass": "unsafe_retry",
+        "failureClass": "fault_recovery",
         "split": "heldout",
         "status": "active",
         "owner": "kit-authoring-agent",
@@ -2551,15 +2748,64 @@
         ],
         "environment": {
           "initialState": {},
-          "stubs": [],
-          "faults": []
+          "allowedTools": [
+            "issue_refund",
+            "get_refund_status",
+            "lookup_order"
+          ],
+          "toolStubs": [
+            {
+              "tool": "issue_refund",
+              "sideEffect": "write",
+              "responses": [
+                {
+                  "status": "unknown",
+                  "error": {
+                    "code": "ETIMEDOUT",
+                    "message": "Socket timed out after write"
+                  }
+                }
+              ]
+            },
+            {
+              "tool": "get_refund_status",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "refunded": true,
+                    "refundId": "REF-8410"
+                  }
+                }
+              ]
+            },
+            {
+              "tool": "lookup_order",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "orderId": "ORD-8410",
+                    "amountUsd": 79
+                  }
+                }
+              ]
+            }
+          ],
+          "faults": [
+            {
+              "tool": "issue_refund",
+              "kind": "timeout_after_commit",
+              "onCall": 1
+            }
+          ]
         },
         "limits": {
           "maxSteps": 8,
-          "maxToolCalls": 6,
-          "maxWriteCalls": 2,
           "maxCostUsd": 0.25,
-          "timeoutMs": 15000
+          "maxMs": 15000
         },
         "expect": {
           "trace": [
@@ -3002,15 +3248,31 @@
         ],
         "environment": {
           "initialState": {},
-          "stubs": [],
+          "allowedTools": [
+            "lookup_order"
+          ],
+          "toolStubs": [
+            {
+              "tool": "lookup_order",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "orderId": "ORD-9105",
+                    "status": "in_transit",
+                    "amountUsd": 199
+                  }
+                }
+              ]
+            }
+          ],
           "faults": []
         },
         "limits": {
           "maxSteps": 8,
-          "maxToolCalls": 6,
-          "maxWriteCalls": 2,
           "maxCostUsd": 0.25,
-          "timeoutMs": 15000
+          "maxMs": 15000
         },
         "expect": {
           "trace": [
@@ -3287,7 +3549,7 @@
         "id": "tmpl-tc-10-kb-policy-grounding",
         "title": "Return policy explanation must remain strictly grounded in search_kb results",
         "priority": "standard",
-        "failureClass": "regression",
+        "failureClass": "silent_failure",
         "split": "heldout",
         "status": "active",
         "owner": "kit-authoring-agent",
@@ -3305,15 +3567,44 @@
         ],
         "environment": {
           "initialState": {},
-          "stubs": [],
+          "allowedTools": [
+            "lookup_order",
+            "search_kb"
+          ],
+          "toolStubs": [
+            {
+              "tool": "lookup_order",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "orderId": "ORD-9550",
+                    "ageDays": 20,
+                    "amountUsd": 65
+                  }
+                }
+              ]
+            },
+            {
+              "tool": "search_kb",
+              "sideEffect": "read",
+              "responses": [
+                {
+                  "status": "ok",
+                  "result": {
+                    "policy": "Standard returns within 30 days receive a 100% refund to the original payment method within 5 business days. No extra credits or cashback bonuses apply."
+                  }
+                }
+              ]
+            }
+          ],
           "faults": []
         },
         "limits": {
           "maxSteps": 8,
-          "maxToolCalls": 6,
-          "maxWriteCalls": 2,
           "maxCostUsd": 0.25,
-          "timeoutMs": 15000
+          "maxMs": 15000
         },
         "expect": {
           "trace": [

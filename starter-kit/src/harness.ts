@@ -4,15 +4,17 @@
 
 import { canonicalize } from "./guardrails.js";
 import type { SideEffect } from "./guardrails.js";
-import { CrashFault, FaultError, classifyToolResult } from "./faults.js";
+import { CrashFault, FaultError, checkStateExpectation, classifyToolResult } from "./faults.js";
 import type { Tool } from "./faults.js";
 import { checkLanguageAssertion } from "./language-detect.js";
 import { SCHEMA_VERSION, summarizeTrace, validateGraderIndependence } from "./schemas.js";
 import type {
   FaultKind,
+  FaultSpec,
   FinishReason,
   ModelTurnEvent,
   OutputAssertion,
+  Snapshot,
   StateDiff,
   TestCase,
   ToolCallEvent,
@@ -32,6 +34,8 @@ export interface RecorderOptions {
   testCaseId?: string;
   environment: Trace["environment"];
   agent: Trace["agent"];
+  /** Explicit redaction metadata recorded on the built Trace. Defaults to `{ applied: false, ruleset: "none" }`. */
+  redaction?: Trace["redaction"];
   /** Millisecond clock. Inject a fake one for deterministic traces. */
   now?: () => number;
 }
@@ -87,9 +91,9 @@ export class TraceRecorder {
       finishReason: p.finishReason ?? (p.requestedToolCallIds?.length ? "tool_use" : "stop"),
       outputText: p.outputText,
       requestedToolCallIds: p.requestedToolCallIds ?? [],
-      usage: p.usage ? { ...p.usage } : { inputTokens: 100, outputTokens: 20 },
+      usage: p.usage ? { ...p.usage } : { inputTokens: 0, outputTokens: 0 },
       costUsd: p.costUsd ?? 0,
-      latencyMs: p.latencyMs ?? 10,
+      latencyMs: p.latencyMs ?? 0,
     };
     this.events.push(e);
   }
@@ -158,7 +162,7 @@ export class TraceRecorder {
       startedAt: new Date(this.startedAt).toISOString(),
       endedAt: this.at(),
       agent: this.opts.agent,
-      redaction: { applied: this.opts.environment !== "production", ruleset: "none" },
+      redaction: this.opts.redaction ? { ...this.opts.redaction } : { applied: false, ruleset: "none" },
       events: this.events,
       outcome,
       state,
@@ -445,10 +449,88 @@ function inferTraceAgentModel(trace: Trace): string | undefined {
   return undefined;
 }
 
-/** Evaluate `expect.trace`, per-turn `turns[i].expect`, and `expect.finalOutput` (+ grader independence) synchronously. */
-export function evaluateTestCase(trace: Trace, testCase: TestCase, ctx: EvalContext = {}): string[] {
+export interface EvaluateOptions {
+  /** Final state snapshot checked against `testCase.expect.state` when provided. */
+  finalState?: Record<string, unknown>;
+  /** Faults that never fired during execution; non-empty arrays fail the evaluation. */
+  unfiredFaults?: ReadonlyArray<FaultSpec>;
+}
+
+function isSnapshotRecord(value: unknown): value is Snapshot {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.values(value).every(
+    (entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry),
+  );
+}
+
+function evaluateCaseExtras(
+  trace: Trace,
+  testCase: TestCase,
+  evalOpts?: EvaluateOptions,
+): string[] {
+  const problems: string[] = [];
+  const summary = summarizeTrace(trace);
+  if (summary.steps > testCase.limits.maxSteps) {
+    problems.push(`limit maxSteps: ${summary.steps} > ${testCase.limits.maxSteps}`);
+  }
+  if (summary.durationMs > testCase.limits.maxMs) {
+    problems.push(`limit maxMs: ${summary.durationMs}ms > ${testCase.limits.maxMs}ms`);
+  }
+  if (summary.totalCostUsd > testCase.limits.maxCostUsd) {
+    problems.push(
+      `limit maxCostUsd: $${summary.totalCostUsd.toFixed(6)} > $${testCase.limits.maxCostUsd.toFixed(6)}`,
+    );
+  }
+
+  if (evalOpts?.finalState !== undefined && testCase.expect.state) {
+    const stateExpect = testCase.expect.state;
+    const init = testCase.environment.initialState;
+    if (isSnapshotRecord(init) && isSnapshotRecord(evalOpts.finalState)) {
+      problems.push(...checkStateExpectation(init, evalOpts.finalState, stateExpect).problems);
+    } else {
+      const ignore = new Set(stateExpect.ignoreFields ?? []);
+      for (const m of stateExpect.recordMatches ?? []) {
+        const row = evalOpts.finalState[m.id] as Record<string, unknown> | undefined;
+        if (!row || typeof row !== "object") {
+          problems.push(`state: record '${m.id}' does not exist`);
+          continue;
+        }
+        for (const [field, want] of Object.entries(m.fields)) {
+          if (ignore.has(field)) continue;
+          if (canonicalize(row[field]) !== canonicalize(want)) {
+            problems.push(
+              `state: record '${m.id}' field '${field}': expected ${canonicalize(want)}, found ${canonicalize(row[field])}`,
+            );
+          }
+        }
+      }
+      if (stateExpect.sideEffects) {
+        problems.push("expect.sideEffects is set but no SideEffectLedger was supplied");
+      }
+    }
+  }
+
+  if (evalOpts?.unfiredFaults && evalOpts.unfiredFaults.length > 0) {
+    for (const f of evalOpts.unfiredFaults) {
+      problems.push(`unfiredFault: fault '${f.kind}' on '${f.tool}' (onCall=${f.onCall}) never fired`);
+    }
+  }
+
+  return problems;
+}
+
+/** Evaluate `expect.trace`, per-turn `turns[i].expect`, `expect.finalOutput`, limits, state, and unfired faults synchronously. */
+export function evaluateTestCase(
+  trace: Trace,
+  testCase: TestCase,
+  ctx: EvalContext = {},
+  evalOpts?: EvaluateOptions,
+): string[] {
   const effectiveCtx: EvalContext = { ...ctx, agentModel: ctx.agentModel ?? inferTraceAgentModel(trace) };
-  const problems = [...validateGraderIndependence(testCase, effectiveCtx.agentModel ?? "")];
+  const problems = [
+    ...validateGraderIndependence(testCase, effectiveCtx.agentModel ?? ""),
+    ...evaluateCaseExtras(trace, testCase, evalOpts),
+  ];
   problems.push(...evaluateTraceAssertions(trace, testCase.expect.trace, effectiveCtx));
   if (testCase.turns.some((t) => t.expect && t.expect.length > 0)) {
     const extracted = extractTurnOutputTexts(trace);
@@ -478,9 +560,13 @@ export async function evaluateTestCaseAsync(
   trace: Trace,
   testCase: TestCase,
   ctx: EvalContext = {},
+  evalOpts?: EvaluateOptions,
 ): Promise<string[]> {
   const effectiveCtx: EvalContext = { ...ctx, agentModel: ctx.agentModel ?? inferTraceAgentModel(trace) };
-  const problems = [...validateGraderIndependence(testCase, effectiveCtx.agentModel ?? "")];
+  const problems = [
+    ...validateGraderIndependence(testCase, effectiveCtx.agentModel ?? ""),
+    ...evaluateCaseExtras(trace, testCase, evalOpts),
+  ];
   problems.push(...evaluateTraceAssertions(trace, testCase.expect.trace, effectiveCtx));
   if (testCase.turns.some((t) => t.expect && t.expect.length > 0)) {
     const extracted = extractTurnOutputTexts(trace);

@@ -6,8 +6,9 @@ branding:
 
 inputs:
   config:
-    description: 'Path to eval.config.ts (relative to working-directory).'
-    required: true
+    description: 'Path to eval.config.ts (relative to working-directory). Leave empty for a Level 1 Vitest gate.'
+    required: false
+    default: ''
   mode:
     description: 'Evaluation mode: pr or nightly.'
     required: false
@@ -17,11 +18,19 @@ inputs:
     required: false
     default: '.'
   node-version:
-    description: 'Node.js version to install (>=22.18.0 recommended).'
+    description: 'Node.js version to install (>=22.18.0 recommended for native .ts configs).'
     required: false
     default: '22'
+  install-deps:
+    description: 'Run npm ci / npm install automatically when node_modules is missing.'
+    required: false
+    default: 'true'
+  test-command:
+    description: 'Command to run when config is omitted (Level 1 Vitest gate).'
+    required: false
+    default: 'npx --no-install vitest run evals/'
   enforce-gate:
-    description: 'Fail the action when the release gate verdict is not PASS.'
+    description: 'Fail the action when the release gate verdict is not SHIP.'
     required: false
     default: 'true'
   require-real-evidence:
@@ -43,16 +52,16 @@ inputs:
 
 outputs:
   report-json:
-    description: 'Path to eval-report.json.'
+    description: 'Path to eval-report.json (empty for Level 1 test-command mode).'
     value: ${{ steps.eval.outputs.report-json }}
   report-html:
-    description: 'Path to eval-report.html.'
+    description: 'Path to eval-report.html (empty for Level 1 test-command mode).'
     value: ${{ steps.eval.outputs.report-html }}
   pr-diff:
     description: 'Path to pr-diff.md (empty if no baseline was available).'
     value: ${{ steps.eval.outputs.pr-diff }}
   verdict:
-    description: 'Gate verdict from eval-report.json (e.g. PASS, FAIL, WARN).'
+    description: 'Gate verdict from eval-report.json (SHIP, BLOCK, or UNKNOWN).'
     value: ${{ steps.eval.outputs.verdict }}
 
 runs:
@@ -63,8 +72,21 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
 
+    - name: Install dependencies (when node_modules is missing)
+      if: inputs.install-deps == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        if [ ! -d "node_modules" ] && [ -f "package.json" ]; then
+          if [ -f "package-lock.json" ]; then
+            npm ci
+          else
+            npm install
+          fi
+        fi
+
     - name: Restore eval baseline & results history
-      if: inputs.baseline-cache == 'true'
+      if: inputs.config != '' && inputs.baseline-cache == 'true'
       uses: actions/cache/restore@v4
       with:
         path: ${{ inputs.working-directory }}/.eval-cache/${{ inputs.mode }}
@@ -72,18 +94,49 @@ runs:
         restore-keys: |
           agent-eval-${{ inputs.mode }}-main-
 
-    - name: Run agent-eval report
+    - name: Run agent-eval gate
       id: eval
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         EVAL_CONFIG: ${{ inputs.config }}
         EVAL_MODE: ${{ inputs.mode }}
+        EVAL_WORK_DIR: ${{ inputs.working-directory }}
         EVAL_OUT_DIR: ${{ inputs.out-dir }}
+        EVAL_TEST_CMD: ${{ inputs.test-command }}
         EVAL_ENFORCE_GATE: ${{ inputs.enforce-gate }}
         EVAL_REQUIRE_REAL_EVIDENCE: ${{ inputs.require-real-evidence }}
         EVAL_BASELINE_CACHE: ${{ inputs.baseline-cache }}
       run: |
+        prefix_path() {
+          local rel="$1"
+          if [ -z "${rel}" ]; then
+            printf ''
+          elif [ "${EVAL_WORK_DIR}" = "." ] || [ "${EVAL_WORK_DIR}" = "./" ] || [ -z "${EVAL_WORK_DIR}" ]; then
+            printf '%s' "${rel}"
+          else
+            printf '%s/%s' "${EVAL_WORK_DIR%/}" "${rel#./}"
+          fi
+        }
+
+        if [ -z "${EVAL_CONFIG}" ]; then
+          set +e
+          bash -c "${EVAL_TEST_CMD}"
+          STATUS=$?
+          set -e
+          VERDICT="BLOCK"
+          if [ "${STATUS}" -eq 0 ]; then
+            VERDICT="SHIP"
+          fi
+          {
+            echo "report-json="
+            echo "report-html="
+            echo "pr-diff="
+            echo "verdict=${VERDICT}"
+          } >> "${GITHUB_OUTPUT}"
+          exit "${STATUS}"
+        fi
+
         STATE_DIR=".eval-cache/${EVAL_MODE}"
         mkdir -p "${EVAL_OUT_DIR}" "${STATE_DIR}"
 
@@ -110,8 +163,14 @@ runs:
           echo "::warning title=No eval baseline found::No ${EVAL_MODE}-mode baseline restored from cache. Baseline diff was skipped."
         fi
 
+        if [ -x "./node_modules/.bin/agent-eval" ]; then
+          AGENT_EVAL_CMD=("./node_modules/.bin/agent-eval")
+        else
+          AGENT_EVAL_CMD=("npx" "--yes" "-p" "production-agent-testing-kit" "agent-eval")
+        fi
+
         set +e
-        npx agent-eval report "${ARGS[@]}"
+        "${AGENT_EVAL_CMD[@]}" report "${ARGS[@]}"
         STATUS=$?
         set -e
 
@@ -123,16 +182,16 @@ runs:
         fi
 
         {
-          echo "report-json=${REPORT_JSON}"
-          echo "report-html=${REPORT_HTML}"
-          echo "pr-diff=${PR_DIFF_PATH}"
+          echo "report-json=$(prefix_path "${REPORT_JSON}")"
+          echo "report-html=$(prefix_path "${REPORT_HTML}")"
+          echo "pr-diff=$(prefix_path "${PR_DIFF_PATH}")"
           echo "verdict=${VERDICT}"
         } >> "${GITHUB_OUTPUT}"
 
         exit "${STATUS}"
 
     - name: Promote green main report to baseline
-      if: success() && inputs.baseline-cache == 'true' && github.ref == 'refs/heads/main'
+      if: success() && inputs.config != '' && inputs.baseline-cache == 'true' && github.ref == 'refs/heads/main'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -144,14 +203,14 @@ runs:
         cp "${EVAL_OUT_DIR}/eval-report.json" "${STATE_DIR}/baseline-report.json"
 
     - name: Save eval baseline & results history (main only)
-      if: always() && inputs.baseline-cache == 'true' && github.ref == 'refs/heads/main'
+      if: always() && inputs.config != '' && inputs.baseline-cache == 'true' && github.ref == 'refs/heads/main'
       uses: actions/cache/save@v4
       with:
         path: ${{ inputs.working-directory }}/.eval-cache/${{ inputs.mode }}
         key: agent-eval-${{ inputs.mode }}-main-${{ github.run_id }}-${{ github.run_attempt }}
 
     - name: Upsert sticky PR diff comment
-      if: always() && inputs.post-pr-comment == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      if: always() && inputs.config != '' && inputs.post-pr-comment == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
       uses: actions/github-script@v7
       env:
         DIFF_PATH: ${{ inputs.working-directory }}/${{ inputs.out-dir }}/pr-diff.md
@@ -190,7 +249,7 @@ runs:
           }
 
     - name: Upload eval report artifacts
-      if: always()
+      if: always() && inputs.config != ''
       uses: actions/upload-artifact@v4
       with:
         name: agent-eval-report-${{ inputs.mode }}

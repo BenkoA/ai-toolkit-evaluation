@@ -3,8 +3,8 @@
 // and the Support & Refund Reference Agent (default model: 'gemini-2.5-pro').
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { writeFileAtomicSync } from './internal-io.js';
 import type { CuratedTestCase } from './schemas.js';
 import {
   CrashFault,
@@ -322,7 +322,6 @@ export class AgentRecordingStore {
     if (!filePath) {
       throw new Error('No filePath configured for AgentRecordingStore.saveToFile().');
     }
-    mkdirSync(dirname(filePath), { recursive: true });
     const sorted: Record<string, AgentCaseRecording> = {};
     for (const key of [...this.recordings.keys()].sort()) {
       const rec = this.recordings.get(key);
@@ -334,7 +333,7 @@ export class AgentRecordingStore {
       model: this.model,
       recordings: sorted,
     };
-    writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    writeFileAtomicSync(filePath, `${JSON.stringify(payload, null, 2)}\n`);
   }
 
   size(): number {

@@ -2,8 +2,8 @@
 // change-impact case selection, adaptive Wilson-CI run budgeting, and upstream provider drift detection.
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { writeFileAtomicSync } from './internal-io.js';
 import { canonicalize } from './guardrails.js';
 import type { Priority } from './schemas.js';
 import { wilson, type Interval } from './stats.js';
@@ -91,7 +91,6 @@ export function loadResultsHistory(filePath: string): ResultsHistoryFile {
 }
 
 export function saveResultsHistory(filePath: string, data: ResultsHistoryFile): void {
-  mkdirSync(dirname(filePath), { recursive: true });
   const sortedCases: Record<string, CaseHistoryRecord> = {};
   for (const id of Object.keys(data.cases).sort()) {
     const rec = data.cases[id];
@@ -103,7 +102,7 @@ export function saveResultsHistory(filePath: string, data: ResultsHistoryFile): 
     ...(data.baselineHashes ? { baselineHashes: data.baselineHashes } : {}),
     cases: sortedCases,
   };
-  writeFileSync(filePath, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
+  writeFileAtomicSync(filePath, `${JSON.stringify(normalized, null, 2)}\n`);
 }
 
 export function appendSuiteToHistory(

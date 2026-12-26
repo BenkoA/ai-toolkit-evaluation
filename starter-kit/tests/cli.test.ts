@@ -152,7 +152,9 @@ describe("agent-eval CLI", () => {
       expect(existsSync(join(dir2, "evals/nightly-live.eval.test.ts"))).toBe(false);
       const wf2 = readFileSync(join(dir2, ".github/workflows/agent-evals.yml"), "utf8");
       expect(wf2).toContain("config: eval.config.ts");
+      expect(wf2).toContain("branches:\n      - main");
       expect(wf2).not.toContain("schedule:");
+      expect(t2.stdout()).toContain("Next steps:");
 
       const dir3 = makeTempDir();
       const t3 = createTestIo();
@@ -162,6 +164,7 @@ describe("agent-eval CLI", () => {
       expect(existsSync(join(dir3, "eval.config.ts"))).toBe(true);
       expect(existsSync(join(dir3, "evals/nightly-live.eval.test.ts"))).toBe(true);
       const wf3 = readFileSync(join(dir3, ".github/workflows/agent-evals.yml"), "utf8");
+      expect(wf3).toContain("push:");
       expect(wf3).toContain("schedule:");
       expect(wf3).toContain("nightly");
       expect(wf3).toContain("BenkoA/ai-toolkit-evaluation/action@v1");

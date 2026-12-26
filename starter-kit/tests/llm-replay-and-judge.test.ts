@@ -31,9 +31,13 @@ import {
   type QaAnnotatorLabelFile,
 } from '../src/judge.js';
 import {
+  DEFAULT_MODEL_PRICING,
   LlmCassette,
   LlmReplayMissError,
+  PLACEHOLDER_PRICING_MODELS,
   computeLlmCacheKey,
+  createOpenAiAgentTransport,
+  createGeminiAgentTransport,
   createProviderLlmTransport,
   estimateLlmCostUsd,
   normalizeModelId,
@@ -415,13 +419,15 @@ describe('LLM Call Replay, Cached Rubric Judge & Cohen Kappa Calibration', () =>
     delete process.env.GEMINI_API_KEY;
     process.env.GOOGLE_API_KEY = 'google-fallback-test-key';
     let capturedUrl = '';
+    let capturedHeaders: Record<string, string> = {};
 
     try {
       const transport = createFetchJudgeTransport({
         provider: 'gemini',
         model: 'gemini-2.5-flash',
-        fetchImpl: (async (input: string | URL | Request) => {
+        fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
           capturedUrl = String(input);
+          capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
           return new Response(
             JSON.stringify({
               candidates: [
@@ -446,7 +452,8 @@ describe('LLM Call Replay, Cached Rubric Judge & Cohen Kappa Calibration', () =>
         threshold: 0.7,
       });
       expect(res.passed).toBe(true);
-      expect(capturedUrl).toContain('key=google-fallback-test-key');
+      expect(capturedUrl).not.toContain('key=');
+      expect(capturedHeaders['x-goog-api-key']).toBe('google-fallback-test-key');
     } finally {
       if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
       else process.env.GEMINI_API_KEY = prevGemini;
@@ -693,5 +700,166 @@ describe('Judge Fetch Transport Wire-Format Parsing (src/judge.ts)', () => {
         })) as typeof fetch,
     });
     await expect(badJudge(input)).rejects.toThrow();
+  });
+
+  it('supports keyless local OpenAI baseUrl, reasoning model params, Gemini header auth/thoughts tokens, prose JSON, 429 retry, and atomic save', async () => {
+    expect(DEFAULT_MODEL_PRICING['o3']).toBeDefined();
+    expect(DEFAULT_MODEL_PRICING['o4-mini']).toBeDefined();
+    expect(DEFAULT_MODEL_PRICING['claude-haiku-4-5']).toBeDefined();
+    expect(DEFAULT_MODEL_PRICING['gemini-2.5-pro']).toBeDefined();
+    expect(PLACEHOLDER_PRICING_MODELS.has('gemini-4-carbon')).toBe(true);
+
+    // Keyless local OpenAI baseUrl + reasoning model params (max_completion_tokens, no temperature)
+    const prevKey = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    try {
+      let capturedHeaders: Record<string, string> = {};
+      let capturedBody: Record<string, unknown> = {};
+      const localTransport = createOpenAiAgentTransport({
+        baseUrl: 'http://localhost:11434/v1/',
+        fetchImpl: (async (_url, init) => {
+          capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+          capturedBody = JSON.parse(String(init?.body ?? '{}'));
+          return mockJsonResponse({
+            model: 'o3-mini',
+            choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          });
+        }) as typeof fetch,
+      });
+      await localTransport({
+        model: 'o3-mini',
+        temperature: 0.7,
+        maxTokens: 128,
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      expect(capturedHeaders.authorization).toBeUndefined();
+      expect(capturedBody.temperature).toBeUndefined();
+      expect(capturedBody.max_completion_tokens).toBe(128);
+      expect(capturedBody.max_tokens).toBeUndefined();
+
+      // Default OpenAI endpoint without key still throws
+      const cloudTransport = createOpenAiAgentTransport({
+        fetchImpl: (async () => mockJsonResponse({})) as typeof fetch,
+      });
+      await expect(cloudTransport({ model: 'gpt-4o', messages: [] })).rejects.toThrow(
+        'OpenAI transport requires opts.apiKey or OPENAI_API_KEY environment variable.',
+      );
+
+      // Keyless OpenAI judge with custom baseUrl + reasoning model omits temperature
+      let judgeBody: Record<string, unknown> = {};
+      const localJudge = createFetchJudgeTransport({
+        provider: 'openai',
+        baseUrl: 'http://localhost:11434/v1',
+        model: 'gpt-5-mini',
+        maxTokens: 512,
+        fetchImpl: (async (_url, init) => {
+          judgeBody = JSON.parse(String(init?.body ?? '{}'));
+          return mockJsonResponse({
+            choices: [{ message: { content: 'Here is my verdict: {"passed": true, "score": 0.95, "rationale": "Matches {criteria}."} Hope that helps!' } }],
+            usage: { prompt_tokens: 20, completion_tokens: 10 },
+          });
+        }) as typeof fetch,
+      });
+      const verdict = await localJudge({
+        rubricId: 'r-prose',
+        criteria: 'Accurate.',
+        outputText: 'Yes',
+        model: 'gpt-5-mini',
+        threshold: 0.7,
+      });
+      expect(verdict.passed).toBe(true);
+      expect(verdict.rationale).toBe('Matches {criteria}.');
+      expect(judgeBody.temperature).toBeUndefined();
+      expect(judgeBody.max_completion_tokens).toBe(512);
+    } finally {
+      if (prevKey !== undefined) process.env.OPENAI_API_KEY = prevKey;
+    }
+
+    // Gemini transport adds thoughtsTokenCount to outputTokens & retries on 429
+    let attempts = 0;
+    const geminiTransport = createGeminiAgentTransport({
+      apiKey: 'gm-test-key',
+      maxRetries: 1,
+      retryBaseDelayMs: 0,
+      fetchImpl: (async () => {
+        attempts++;
+        if (attempts === 1) {
+          return new Response('rate limited', { status: 429, headers: { 'retry-after': '0' } });
+        }
+        return mockJsonResponse({
+          candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'done' }] } }],
+          usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 20, thoughtsTokenCount: 30 },
+        });
+      }) as typeof fetch,
+    });
+    const gemResp = await geminiTransport({ model: 'gemini-2.5-pro', messages: [{ role: 'user', content: 'think' }] });
+    expect(attempts).toBe(2);
+    expect(gemResp.usage.outputTokens).toBe(50);
+
+    // Gemini judge sends x-goog-api-key header (not ?key=) and includes error body snippet on HTTP failure
+    let geminiJudgeUrl = '';
+    let geminiJudgeHeaders: Record<string, string> = {};
+    const geminiJudge = createFetchJudgeTransport({
+      provider: 'gemini',
+      apiKey: 'gm-judge-secret',
+      headers: { 'x-custom': 'yes' },
+      fetchImpl: (async (url, init) => {
+        geminiJudgeUrl = String(url);
+        geminiJudgeHeaders = (init?.headers ?? {}) as Record<string, string>;
+        return new Response('quota exceeded detail', { status: 403 });
+      }) as typeof fetch,
+    });
+    await expect(
+      geminiJudge({
+        rubricId: 'r-err',
+        criteria: 'Accurate.',
+        outputText: 'Nope',
+        model: 'gemini-2.5-flash',
+        threshold: 0.7,
+      }),
+    ).rejects.toThrow(/Gemini judge HTTP 403: quota exceeded detail/);
+    expect(geminiJudgeUrl).not.toContain('key=');
+    expect(geminiJudgeHeaders['x-goog-api-key']).toBe('gm-judge-secret');
+    expect(geminiJudgeHeaders['x-custom']).toBe('yes');
+
+    // Anthropic judge defaults max_tokens to 1024
+    let anthropicBody: Record<string, unknown> = {};
+    const anthropicJudge = createFetchJudgeTransport({
+      provider: 'anthropic',
+      apiKey: 'sk-ant-test',
+      fetchImpl: (async (_url, init) => {
+        anthropicBody = JSON.parse(String(init?.body ?? '{}'));
+        return mockJsonResponse({
+          content: [{ type: 'text', text: '{"passed": true, "score": 0.88, "rationale": "Good."}' }],
+        });
+      }) as typeof fetch,
+    });
+    await anthropicJudge({
+      rubricId: 'r-ant',
+      criteria: 'Clear.',
+      outputText: 'Clear answer',
+      model: 'claude-sonnet-4-5',
+      threshold: 0.7,
+    });
+    expect(anthropicBody.max_tokens).toBe(1024);
+
+    // Atomic save leaves no leftover .tmp files for both LlmCassette and CachedRubricJudge
+    const dir = mkdtempSync(join(tmpdir(), 'eval-atomic-'));
+    try {
+      const casFile = join(dir, 'cassette.json');
+      const cas = new SrcLlmCassette({ filePath: casFile, autoSave: false });
+      cas.saveToFile();
+      expect(existsSync(casFile)).toBe(true);
+      expect(JSON.parse(readFileSync(casFile, 'utf8')).schemaVersion).toBe(1);
+
+      const judgeFile = join(dir, 'judge-cache.json');
+      const judge = new SrcCachedRubricJudge({ cachePath: judgeFile, autoSave: false });
+      judge.saveToFile();
+      expect(existsSync(judgeFile)).toBe(true);
+      expect(JSON.parse(readFileSync(judgeFile, 'utf8')).schemaVersion).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

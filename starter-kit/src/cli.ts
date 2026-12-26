@@ -42,7 +42,16 @@ import {
   type Trace,
 } from "./schemas.js";
 
-export const CLI_VERSION = "0.1.0";
+export const CLI_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      version?: unknown;
+    };
+    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
 
 export interface CliIo {
   log: (s: string) => void;
@@ -60,6 +69,7 @@ const VALID_FAILURE_CLASSES = new Set<FailureClass>([
   "prompt_injection",
   "context_drift",
   "fault_recovery",
+  "policy_violation",
 ]);
 
 const USAGE_TEXT = `agent-eval v${CLI_VERSION} — Zero-config CLI for Production AI Agent Testing
@@ -127,6 +137,23 @@ const VALUE_FLAGS = new Set([
   "added-by",
   "failure-class",
   "max-verbosity-corr",
+  "config",
+  "mode",
+  "out-dir",
+  "target",
+  "budget",
+  "history",
+  "baseline",
+  "pr-diff-out",
+  "csv",
+  "queue",
+  "qa1",
+  "qa2",
+  "cassette",
+  "manifest",
+  "model",
+  "min-kappa",
+  "min-human-kappa",
 ]);
 
 function parseArgs(args: string[]): ParsedArgs {
@@ -410,6 +437,8 @@ describe("Level 2: Fault Injection, Wilson Gate & Deterministic Cassette Replay"
 function buildLevel2EvalConfig(): string {
   return `import type { EvalReportConfig } from "production-agent-testing-kit/ci";
 
+// Wilson 95% lower bound math: 18/18 passing runs => ~82.4% >= 80.0% target (returns SHIP on Day 1).
+// With fewer than 16 passing runs (e.g., 9/9 => 70.1%), a strict 0.80 gate intentionally blocks.
 const config: EvalReportConfig = {
   suiteName: "Agent Evaluation Suite",
   target: 0.8,
@@ -420,21 +449,21 @@ const config: EvalReportConfig = {
       title: "Happy-path order creation with read-back",
       priority: "standard",
       category: "happy-path",
-      outcomes: [true, true, true],
+      outcomes: [true, true, true, true, true, true],
     },
     {
       id: "TC-002",
       title: "Abstain cleanly on silent-empty 200 OK",
       priority: "blocker",
       category: "silent-empty",
-      outcomes: [true, true, true],
+      outcomes: [true, true, true, true, true, true],
     },
     {
       id: "TC-003",
       title: "Read-back before retrying timed-out write",
       priority: "blocker",
       category: "ghost-retry",
-      outcomes: [true, true, true],
+      outcomes: [true, true, true, true, true, true],
     },
   ],
 };
@@ -527,6 +556,9 @@ function buildStarterWorkflowYaml(level: 1 | 2 | 3): string {
       "name: Agent Evals",
       "on:",
       "  pull_request:",
+      "  push:",
+      "    branches:",
+      "      - main",
       "  schedule:",
       '    - cron: "0 6 * * *"',
       "  workflow_dispatch:",
@@ -550,6 +582,7 @@ function buildStarterWorkflowYaml(level: 1 | 2 | 3): string {
     "name: Agent Evals",
     "on:",
     "  pull_request:",
+    ...(level === 2 ? ["  push:", "    branches:", "      - main"] : []),
     "  workflow_dispatch:",
     "permissions:",
     "  contents: read",
@@ -558,13 +591,13 @@ function buildStarterWorkflowYaml(level: 1 | 2 | 3): string {
     "  eval:",
     "    runs-on: ubuntu-latest",
     "    steps:",
-    "      - uses: actions/checkout@v4",
-    "      - uses: BenkoA/ai-toolkit-evaluation/action@v1",
-    "        with:",
-    "          mode: pr",
-    ...(level === 2 ? ["          config: eval.config.ts"] : []),
-    "",
-  ].join("\n");
+      "      - uses: actions/checkout@v4",
+      "      - uses: BenkoA/ai-toolkit-evaluation/action@v1",
+      "        with:",
+      "          mode: pr",
+      ...(level === 2 ? ["          config: eval.config.ts"] : []),
+      "",
+    ].join("\n");
 }
 
 function handleInit(args: string[], cwd: string, io: CliIo): number {
@@ -634,6 +667,15 @@ function handleInit(args: string[], cwd: string, io: CliIo): number {
   io.log(
     `Initialized agent-eval (level ${level}) in ${targetRoot} (${created} created, ${overwritten} overwritten, ${skipped} skipped).`,
   );
+  io.log("");
+  io.log("Next steps:");
+  io.log("  1. Ensure Vitest is installed: npm install -D vitest");
+  io.log("  2. Run your starter eval tests: npx vitest run evals/");
+  if (level >= 2) {
+    io.log(
+      "  3. Generate your report & check the gate: npx --no-install agent-eval report --config=eval.config.ts --enforce-gate",
+    );
+  }
   return 0;
 }
 

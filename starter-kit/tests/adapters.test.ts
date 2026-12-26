@@ -382,4 +382,74 @@ describe('Eval Suite Report Exporters: OTel & Langfuse (src/adapters.ts)', () =>
     const gateScore = scoreEvents.find((e) => e.body.name === 'eval_release_gate')!;
     expect(gateScore.body.dataType).toBe('BOOLEAN');
   });
+
+  it('extracts multimodal content-block arrays in importers and pushes OTel/Langfuse reports', async () => {
+    const trace = fromOtelTrace({
+      traceId: 'otel_mm_01',
+      spans: [
+        {
+          spanId: 'sp1',
+          name: 'chat gpt-4o',
+          startTime: '2026-12-01T12:00:00.000Z',
+          endTime: '2026-12-01T12:00:00.200Z',
+          attributes: {
+            'gen_ai.operation.name': 'chat',
+            'gen_ai.request.model': 'gpt-4o',
+            'gen_ai.input.messages': [
+              { role: 'user', content: [{ type: 'text', text: 'Check order' }, { type: 'image_url', url: 'x' }] },
+            ],
+            'gen_ai.output.messages': [
+              { role: 'assistant', content: [{ type: 'output_text', text: 'Order confirmed.' }] },
+            ],
+          },
+        },
+      ],
+    });
+    expect(trace.events.some((e) => e.type === 'user_turn' && e.content === 'Check order')).toBe(true);
+    expect(trace.events.some((e) => e.type === 'model_turn' && e.outputText === 'Order confirmed.')).toBe(true);
+
+    let otelUrl = '';
+    let otelHeaders: Record<string, string> = {};
+    const otelPayload = { resourceSpans: [], resourceMetrics: [] };
+    const otelRes = await adaptersPkg.pushOtelReport(otelPayload, {
+      endpoint: 'https://otel.example.com/v1/traces/',
+      headers: { authorization: 'Bearer otel-tok' },
+      fetchImpl: (async (url, init) => {
+        otelUrl = String(url);
+        otelHeaders = (init?.headers ?? {}) as Record<string, string>;
+        return new Response('', { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(otelRes).toEqual({ status: 200, ok: true, url: 'https://otel.example.com/v1/traces' });
+    expect(otelUrl).toBe('https://otel.example.com/v1/traces');
+    expect(otelHeaders.authorization).toBe('Bearer otel-tok');
+
+    let lfUrl = '';
+    let lfHeaders: Record<string, string> = {};
+    const lfRes = await adaptersPkg.pushLangfuseReport(
+      {
+        batch: [],
+        metadata: {
+          suiteName: 's',
+          mode: 'pr',
+          verdict: 'SHIP',
+          generatedAt: '2026-12-01T00:00:00.000Z',
+          evidenceMode: 'real',
+        },
+      },
+      {
+        baseUrl: 'https://lf.example.com/',
+        publicKey: 'pk-1',
+        secretKey: 'sk-2',
+        fetchImpl: (async (url, init) => {
+          lfUrl = String(url);
+          lfHeaders = (init?.headers ?? {}) as Record<string, string>;
+          return new Response('{}', { status: 207 });
+        }) as typeof fetch,
+      },
+    );
+    expect(lfRes).toEqual({ status: 207, ok: true, url: 'https://lf.example.com/api/public/ingestion' });
+    expect(lfUrl).toBe('https://lf.example.com/api/public/ingestion');
+    expect(lfHeaders.authorization).toBe(`Basic ${Buffer.from('pk-1:sk-2').toString('base64')}`);
+  });
 });

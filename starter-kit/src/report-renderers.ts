@@ -105,6 +105,25 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * Sanitizes URLs placed in HTML `href` attributes or Markdown links.
+ * Blocks `javascript:`, `data:`, and `vbscript:` (case-insensitive, stripping whitespace/control chars).
+ * Allows relative paths (`./`, `../`, `/`, `#`, plain filenames) and `http:`/`https:`, returning `'#'` otherwise.
+ */
+export function sanitizeHref(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  const compact = raw.replace(/[\u0000-\u0020\u007F]+/g, '');
+  if (!compact) return '#';
+  const trimmed = raw.trim();
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(compact);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1]!.toLowerCase();
+    if (scheme === 'http' || scheme === 'https') return trimmed;
+    return '#';
+  }
+  return trimmed;
+}
+
 function formatPct(rate: number): string {
   return `${(rate * 100).toFixed(1)}%`;
 }
@@ -319,7 +338,7 @@ export function renderReportHtml(
             }`
           : escapeHtml(cal.note);
       const linkHtml = cal.labellingHtmlPath
-        ? ` &middot; <a href="${escapeHtml(cal.labellingHtmlPath)}">Open QA Labelling UI (${cal.itemCount} items)</a>`
+        ? ` &middot; <a href="${escapeHtml(sanitizeHref(cal.labellingHtmlPath))}">Open QA Labelling UI (${cal.itemCount} items)</a>`
         : '';
       cards.push(`<div class="card">
         <div class="kpi-label">Dual-QA Judge Calibration</div>
@@ -683,7 +702,7 @@ footer a { color: var(--accent); text-decoration: none; }
       <div class="meta">Generated ${escapeHtml(report.generatedAt)} &middot; Gate Target ${formatPct(report.gate.target)} lower bound</div>
     </div>
     <div>
-      <a class="cta" href="${escapeHtml(deepCalcUrl)}">Open Wilson Sample-Size Calculator &rarr;</a>
+      <a class="cta" href="${escapeHtml(sanitizeHref(deepCalcUrl))}">Open Wilson Sample-Size Calculator &rarr;</a>
     </div>
   </header>
 
@@ -752,7 +771,7 @@ footer a { color: var(--accent); text-decoration: none; }
 
   <footer>
     <span>production-agent-testing-kit &middot; Statistical Release Gate</span>
-    <a href="${escapeHtml(deepCalcUrl)}">Interactive Wilson Score Calculator (${escapeHtml(baseCalcUrl)})</a>
+    <a href="${escapeHtml(sanitizeHref(deepCalcUrl))}">Interactive Wilson Score Calculator (${escapeHtml(baseCalcUrl)})</a>
   </footer>
 </div>
 </body>
@@ -818,11 +837,11 @@ export function renderMarkdownSummary(report: EvalSuiteReport): string {
       cal.judgeConsensusKappa !== undefined
     ) {
       lines.push(
-        `- **Judge Calibration:** \`CALIBRATED\` — Human ceiling κ=\`${cal.humanCeilingKappa.toFixed(3)}\`, Judge consensus κ=\`${cal.judgeConsensusKappa.toFixed(3)}\`${cal.labellingHtmlPath ? ` ([QA Labelling UI](${cal.labellingHtmlPath}))` : ''}`,
+        `- **Judge Calibration:** \`CALIBRATED\` — Human ceiling κ=\`${cal.humanCeilingKappa.toFixed(3)}\`, Judge consensus κ=\`${cal.judgeConsensusKappa.toFixed(3)}\`${cal.labellingHtmlPath ? ` ([QA Labelling UI](${sanitizeHref(cal.labellingHtmlPath)}))` : ''}`,
       );
     } else {
       lines.push(
-        `- **Judge Calibration:** \`${cal.status === 'pending_human_labels' ? 'PENDING_HUMAN_LABELS' : cal.status.toUpperCase()}\` — ${cal.note}${cal.labellingHtmlPath ? ` ([QA Labelling UI](${cal.labellingHtmlPath}))` : ''}`,
+        `- **Judge Calibration:** \`${cal.status === 'pending_human_labels' ? 'PENDING_HUMAN_LABELS' : cal.status.toUpperCase()}\` — ${cal.note}${cal.labellingHtmlPath ? ` ([QA Labelling UI](${sanitizeHref(cal.labellingHtmlPath)}))` : ''}`,
       );
     }
   }

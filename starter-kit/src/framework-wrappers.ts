@@ -13,11 +13,22 @@ import type { InjectedFaultRecord, Tool } from "./faults.js";
 import { BudgetExceeded, RunBudget } from "./guardrails.js";
 import type { SideEffect } from "./guardrails.js";
 import { TraceRecorder } from "./harness.js";
-import type { FaultKind, FinishReason } from "./schemas.js";
+import { estimateLlmCostUsd } from "./llm-replay.js";
+import type { FaultKind, FaultSpec, FinishReason } from "./schemas.js";
 
 /* ------------------------------------------------------------------ */
 /* Shared options & helpers                                            */
 /* ------------------------------------------------------------------ */
+
+const unfiredFaultsRegistry = new WeakMap<object, () => FaultSpec[]>();
+
+/**
+ * Returns any configured faults that have not yet fired for a wrapped tool map,
+ * MCP client proxy, or lifecycle hooks object returned by this module.
+ */
+export function getUnfiredFaults(wrapped: object): FaultSpec[] {
+  return unfiredFaultsRegistry.get(wrapped)?.() ?? [];
+}
 
 export interface FrameworkWrapOptions {
   /** Tool names classified as sideEffect: "write". Default: "read". */
@@ -118,6 +129,22 @@ async function runWithBudget<T>(
 interface DynamicFaultState {
   crashed: boolean;
   readonly injectedByCall: Map<string, FaultKind>;
+  readonly toolUnfired: Map<string, () => FaultSpec[]>;
+  readonly faults?: FaultInjector;
+}
+
+function collectDynamicUnfiredFaults(state: DynamicFaultState): FaultSpec[] {
+  if (!state.faults) return [];
+  const unfired: FaultSpec[] = [];
+  for (const getToolUnfired of state.toolUnfired.values()) {
+    unfired.push(...getToolUnfired());
+  }
+  for (const f of state.faults.faults) {
+    if (!state.toolUnfired.has(f.tool)) {
+      unfired.push(f);
+    }
+  }
+  return unfired;
 }
 
 function wrapSingleToolWithFaults(
@@ -135,6 +162,7 @@ function wrapSingleToolWithFaults(
       faults.options.onFault?.(record);
     },
   });
+  state.toolUnfired.set(toolName, () => toolbox.unfired());
   const faultedFn = toolbox.tools[toolName];
   return async (...args: unknown[]) => {
     if (state.crashed) throw new CrashFault("injected: process is already dead");
@@ -162,6 +190,8 @@ export interface VercelAiToolLike {
 export interface VercelAiStepLike {
   text?: string;
   finishReason?: string;
+  latencyMs?: number;
+  modelId?: string;
   usage?: {
     promptTokens?: number;
     completionTokens?: number;
@@ -200,6 +230,7 @@ export function instrumentVercelAiTools<T extends Record<string, VercelAiToolLik
 
   const injectedByCall = new Map<string, FaultKind>();
   let execMap: Record<string, Tool> = rawExecMap;
+  let toolboxUnfired: (() => FaultSpec[]) | undefined;
   if (opts?.faults) {
     const toolbox = withFaults(rawExecMap, opts.faults.faults, {
       ...opts.faults.options,
@@ -209,6 +240,7 @@ export function instrumentVercelAiTools<T extends Record<string, VercelAiToolLik
       },
     });
     execMap = toolbox.tools;
+    toolboxUnfired = () => toolbox.unfired();
   }
 
   const instrumented: Record<string, VercelAiToolLike> = {};
@@ -235,6 +267,9 @@ export function instrumentVercelAiTools<T extends Record<string, VercelAiToolLik
     };
   }
 
+  if (toolboxUnfired) {
+    unfiredFaultsRegistry.set(instrumented, toolboxUnfired);
+  }
   return instrumented as T;
 }
 
@@ -252,8 +287,9 @@ export function recordVercelAiSteps(
     const requestedToolCallIds = toolCalls.map(
       (tc, idx) => tc.toolCallId ?? `${tc.toolName}#${idx + 1}`,
     );
-    const requestedModel = opts?.requestedModel ?? step.response?.modelId ?? "agent-model";
-    const returnedModel = step.response?.modelId ?? requestedModel;
+    const modelFromStep = step.response?.modelId ?? step.modelId;
+    const requestedModel = opts?.requestedModel ?? modelFromStep ?? "agent-model";
+    const returnedModel = modelFromStep ?? requestedModel;
     const finishReason = normalizeFinishReason(step.finishReason, requestedToolCallIds.length > 0);
     const inputTokens = step.usage?.inputTokens ?? step.usage?.promptTokens ?? 0;
     const outputTokens = step.usage?.outputTokens ?? step.usage?.completionTokens ?? 0;
@@ -261,6 +297,12 @@ export function recordVercelAiSteps(
       step.usage?.reasoningTokens !== undefined
         ? { inputTokens, outputTokens, reasoningTokens: step.usage.reasoningTokens }
         : { inputTokens, outputTokens };
+    const costUsd =
+      opts?.costUsdPerStep !== undefined
+        ? opts.costUsdPerStep
+        : (modelFromStep ?? opts?.requestedModel) && step.usage
+          ? estimateLlmCostUsd(returnedModel, { inputTokens, outputTokens })
+          : 0;
 
     recorder.modelTurn({
       outputText: step.text ?? "",
@@ -269,7 +311,8 @@ export function recordVercelAiSteps(
       finishReason,
       requestedToolCallIds,
       usage,
-      costUsd: opts?.costUsdPerStep ?? 0,
+      costUsd,
+      latencyMs: step.latencyMs ?? 0,
     });
   }
 }
@@ -399,6 +442,8 @@ export function wrapMcpClient<T extends McpClientLike>(
   const faultState: DynamicFaultState = {
     crashed: false,
     injectedByCall: new Map<string, FaultKind>(),
+    toolUnfired: new Map<string, () => FaultSpec[]>(),
+    faults: opts?.faults,
   };
   const perToolRecorded = new Map<string, Tool>();
   const throwOnMcpError = opts?.throwOnMcpError ?? true;
@@ -464,13 +509,15 @@ export function wrapMcpClient<T extends McpClientLike>(
     }
   };
 
-  return new Proxy(client, {
+  const proxy = new Proxy(client, {
     get(target, prop, receiver) {
       if (prop === "callTool") return wrappedCallTool;
       const value = Reflect.get(target, prop, receiver);
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+  unfiredFaultsRegistry.set(proxy, () => collectDynamicUnfiredFaults(faultState));
+  return proxy;
 }
 
 /* ------------------------------------------------------------------ */
@@ -502,6 +549,7 @@ export interface AgentSdkHooks {
     toolName: string,
     fn: (args: TArgs) => Promise<TRes> | TRes,
   ): (args: TArgs) => Promise<TRes>;
+  unfiredFaults(): FaultSpec[];
 }
 
 /**
@@ -515,9 +563,11 @@ export function createAgentSdkHooks(
   const faultState: DynamicFaultState = {
     crashed: false,
     injectedByCall: new Map<string, FaultKind>(),
+    toolUnfired: new Map<string, () => FaultSpec[]>(),
+    faults: opts?.faults,
   };
 
-  return {
+  const hooks: AgentSdkHooks = {
     onUserMessage(content: string): void {
       recorder.userTurn(content);
     },
@@ -573,5 +623,381 @@ export function createAgentSdkHooks(
           recordedFn(args) as Promise<TRes>,
         );
     },
+
+    unfiredFaults(): FaultSpec[] {
+      return collectDynamicUnfiredFaults(faultState);
+    },
   };
+
+  unfiredFaultsRegistry.set(hooks, () => hooks.unfiredFaults());
+  return hooks;
+}
+
+/* ------------------------------------------------------------------ */
+/* 4. @openai/agents RunHooks duck-typed adapter                       */
+/* ------------------------------------------------------------------ */
+
+export interface OpenAiAgentsRunHooksLike {
+  onAgentStart(context?: unknown, agent?: unknown): void;
+  onAgentEnd(context?: unknown, agent?: unknown, output?: unknown): void;
+  onLLMStart(context?: unknown, agent?: unknown, systemPrompt?: unknown, inputItems?: unknown): void;
+  onLLMEnd(context?: unknown, agent?: unknown, response?: unknown): void;
+  onToolStart(context?: unknown, agent?: unknown, tool?: unknown, details?: unknown): void;
+  onToolEnd(context?: unknown, agent?: unknown, tool?: unknown, result?: unknown, details?: unknown): Promise<void>;
+  unfiredFaults(): FaultSpec[];
+}
+
+function tryParseJsonArgs(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  const trimmed = raw.trim();
+  if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+function extractOpenAiResponseText(response: Record<string, unknown>): string {
+  if (typeof response.outputText === "string") return response.outputText;
+  if (typeof response.output_text === "string") return response.output_text;
+  if (Array.isArray(response.output)) {
+    const parts: string[] = [];
+    for (const item of response.output) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.text === "string") parts.push(rec.text);
+      if (Array.isArray(rec.content)) {
+        for (const block of rec.content) {
+          if (block && typeof block === "object") {
+            const b = block as Record<string, unknown>;
+            if ((b.type === "output_text" || b.type === "text") && typeof b.text === "string") {
+              parts.push(b.text);
+            }
+          }
+        }
+      }
+    }
+    return parts.join("");
+  }
+  return "";
+}
+
+/**
+ * Create duck-typed `@openai/agents` `RunHooks` that record LLM turns and tool calls
+ * directly into a `TraceRecorder`.
+ */
+export function createOpenAiAgentsRunHooks(
+  recorder: TraceRecorder,
+  opts?: AgentSdkHooksOptions,
+): OpenAiAgentsRunHooksLike {
+  const faultState: DynamicFaultState = {
+    crashed: false,
+    injectedByCall: new Map<string, FaultKind>(),
+    toolUnfired: new Map<string, () => FaultSpec[]>(),
+    faults: opts?.faults,
+  };
+  const llmStartTimes: number[] = [];
+  const toolStarts = new Map<string, { startedAt: number; args: unknown }>();
+  const toolKey = (toolName: string, details?: unknown): string => {
+    const d = details && typeof details === "object" ? (details as Record<string, unknown>) : undefined;
+    const tc = d?.toolCall && typeof d.toolCall === "object" ? (d.toolCall as Record<string, unknown>) : undefined;
+    const callId = typeof tc?.callId === "string" ? tc.callId : typeof tc?.id === "string" ? tc.id : undefined;
+    return callId ? `${toolName}:${callId}` : toolName;
+  };
+  const resolveToolName = (tool: unknown): string => {
+    if (typeof tool === "string") return tool;
+    if (tool && typeof tool === "object" && typeof (tool as { name?: unknown }).name === "string") {
+      return (tool as { name: string }).name;
+    }
+    return "unknown_tool";
+  };
+
+  const hooks: OpenAiAgentsRunHooksLike = {
+    onAgentStart(): void {
+      // No-op: agent boundaries are captured via LLM/tool events.
+    },
+    onAgentEnd(): void {
+      // No-op: final text is passed to recorder.build() by the caller.
+    },
+    onLLMStart(): void {
+      llmStartTimes.push(Date.now());
+    },
+    onLLMEnd(_context?: unknown, agent?: unknown, response?: unknown): void {
+      const startedAt = llmStartTimes.shift();
+      const latencyMs = startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : 0;
+      const resp = (response && typeof response === "object" ? response : {}) as Record<string, unknown>;
+      const agentModel =
+        agent && typeof agent === "object" && typeof (agent as { model?: unknown }).model === "string"
+          ? (agent as { model: string }).model
+          : undefined;
+      const requestedModel =
+        (typeof resp.model === "string" ? resp.model : undefined) ??
+        agentModel ??
+        opts?.defaultModel ??
+        "agent-model";
+      const usageRaw = (resp.usage && typeof resp.usage === "object" ? resp.usage : {}) as Record<string, unknown>;
+      const inputTokens = Number(usageRaw.inputTokens ?? usageRaw.input_tokens ?? usageRaw.prompt_tokens ?? 0);
+      const outputTokens = Number(usageRaw.outputTokens ?? usageRaw.output_tokens ?? usageRaw.completion_tokens ?? 0);
+      const outputItems = Array.isArray(resp.output) ? resp.output : [];
+      const requestedToolCallIds: string[] = [];
+      for (const item of outputItems) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        if (rec.type === "function_call") {
+          const id =
+            typeof rec.callId === "string"
+              ? rec.callId
+              : typeof rec.call_id === "string"
+                ? rec.call_id
+                : typeof rec.id === "string"
+                  ? rec.id
+                  : `call_${requestedToolCallIds.length + 1}`;
+          requestedToolCallIds.push(id);
+        }
+      }
+      const finishReason = normalizeFinishReason(
+        typeof resp.finishReason === "string"
+          ? resp.finishReason
+          : typeof resp.finish_reason === "string"
+            ? resp.finish_reason
+            : undefined,
+        requestedToolCallIds.length > 0,
+      );
+      const costUsd =
+        resp.usage && (inputTokens > 0 || outputTokens > 0)
+          ? estimateLlmCostUsd(requestedModel, { inputTokens, outputTokens })
+          : 0;
+
+      recorder.modelTurn({
+        outputText: extractOpenAiResponseText(resp),
+        requestedModel,
+        returnedModel: requestedModel,
+        finishReason,
+        requestedToolCallIds,
+        usage: { inputTokens, outputTokens },
+        costUsd,
+        latencyMs,
+      });
+    },
+    onToolStart(_context?: unknown, _agent?: unknown, tool?: unknown, details?: unknown): void {
+      const name = resolveToolName(tool);
+      const d = details && typeof details === "object" ? (details as Record<string, unknown>) : undefined;
+      const tc = d?.toolCall && typeof d.toolCall === "object" ? (d.toolCall as Record<string, unknown>) : undefined;
+      const args = tryParseJsonArgs(tc?.arguments ?? d?.arguments ?? d?.args ?? {});
+      toolStarts.set(toolKey(name, details), { startedAt: Date.now(), args });
+    },
+    async onToolEnd(
+      _context?: unknown,
+      _agent?: unknown,
+      tool?: unknown,
+      result?: unknown,
+      details?: unknown,
+    ): Promise<void> {
+      const name = resolveToolName(tool);
+      const key = toolKey(name, details);
+      const start = toolStarts.get(key);
+      toolStarts.delete(key);
+      const sideEffect = resolveSideEffect(name, opts);
+      const idempotencyKey = resolveIdempotencyKeyFn(name, sideEffect, opts);
+      const recorded = recorder.wrapTool(
+        name,
+        sideEffect,
+        async () => {
+          if (result instanceof Error) throw result;
+          return result;
+        },
+        { idempotencyKey },
+      );
+      try {
+        await recorded(start?.args ?? {});
+      } catch {
+        // Error was already recorded on the trace; RunHooks onToolEnd observes rather than rethrows.
+      }
+    },
+    unfiredFaults(): FaultSpec[] {
+      return collectDynamicUnfiredFaults(faultState);
+    },
+  };
+
+  unfiredFaultsRegistry.set(hooks, () => hooks.unfiredFaults());
+  return hooks;
+}
+
+/* ------------------------------------------------------------------ */
+/* 5. LangChain BaseCallbackHandler duck-typed adapter                 */
+/* ------------------------------------------------------------------ */
+
+export interface LangChainCallbackHandlerLike {
+  handleLLMStart(llm?: unknown, prompts?: unknown, runId?: string, parentRunId?: string, extraParams?: unknown): void;
+  handleLLMEnd(output?: unknown, runId?: string): void;
+  handleToolStart(tool?: unknown, input?: unknown, runId?: string): void;
+  handleToolEnd(output?: unknown, runId?: string): Promise<void>;
+  handleToolError(err: unknown, runId?: string): Promise<void>;
+  unfiredFaults(): FaultSpec[];
+}
+
+/**
+ * Create a duck-typed LangChain `BaseCallbackHandler` that records LLM turns,
+ * tool results, and tool errors into a `TraceRecorder`.
+ */
+export function createLangChainCallbackHandler(
+  recorder: TraceRecorder,
+  opts?: AgentSdkHooksOptions,
+): LangChainCallbackHandlerLike {
+  const faultState: DynamicFaultState = {
+    crashed: false,
+    injectedByCall: new Map<string, FaultKind>(),
+    toolUnfired: new Map<string, () => FaultSpec[]>(),
+    faults: opts?.faults,
+  };
+  const llmRuns = new Map<string, { startedAt: number; model?: string }>();
+  const toolRuns = new Map<string, { startedAt: number; toolName: string; args: unknown }>();
+  let seq = 0;
+
+  const resolveLangChainModel = (llm: unknown, extraParams?: unknown): string | undefined => {
+    const e = extraParams && typeof extraParams === "object" ? (extraParams as Record<string, unknown>) : undefined;
+    const inv =
+      e?.invocation_params && typeof e.invocation_params === "object"
+        ? (e.invocation_params as Record<string, unknown>)
+        : undefined;
+    if (typeof inv?.model === "string") return inv.model;
+    if (typeof inv?.model_name === "string") return inv.model_name;
+    if (llm && typeof llm === "object") {
+      const rec = llm as Record<string, unknown>;
+      if (typeof rec.name === "string" && rec.name.length > 0) return rec.name;
+      if (Array.isArray(rec.id) && typeof rec.id[rec.id.length - 1] === "string") {
+        return rec.id[rec.id.length - 1] as string;
+      }
+    }
+    return undefined;
+  };
+
+  const resolveLangChainToolName = (tool: unknown): string => {
+    if (typeof tool === "string") return tool;
+    if (tool && typeof tool === "object") {
+      const rec = tool as Record<string, unknown>;
+      if (typeof rec.name === "string" && rec.name.length > 0) return rec.name;
+      if (Array.isArray(rec.id) && typeof rec.id[rec.id.length - 1] === "string") {
+        return rec.id[rec.id.length - 1] as string;
+      }
+    }
+    return "unknown_tool";
+  };
+
+  const handler: LangChainCallbackHandlerLike = {
+    handleLLMStart(llm?: unknown, _prompts?: unknown, runId?: string, _parentRunId?: string, extraParams?: unknown): void {
+      const key = runId ?? `__llm_${++seq}`;
+      llmRuns.set(key, {
+        startedAt: Date.now(),
+        model: resolveLangChainModel(llm, extraParams),
+      });
+    },
+
+    handleLLMEnd(output?: unknown, runId?: string): void {
+      const key = runId ?? llmRuns.keys().next().value;
+      const start = key !== undefined ? llmRuns.get(key) : undefined;
+      if (key !== undefined) llmRuns.delete(key);
+      const latencyMs = start ? Math.max(0, Date.now() - start.startedAt) : 0;
+
+      const out = (output && typeof output === "object" ? output : {}) as Record<string, unknown>;
+      const llmOutput = (out.llmOutput && typeof out.llmOutput === "object" ? out.llmOutput : {}) as Record<string, unknown>;
+      const tokenUsage = (
+        llmOutput.tokenUsage && typeof llmOutput.tokenUsage === "object"
+          ? llmOutput.tokenUsage
+          : llmOutput.usage && typeof llmOutput.usage === "object"
+            ? llmOutput.usage
+            : {}
+      ) as Record<string, unknown>;
+
+      const generations = Array.isArray(out.generations) ? out.generations : [];
+      const firstGenList = Array.isArray(generations[0]) ? generations[0] : [];
+      const firstGen =
+        firstGenList[0] && typeof firstGenList[0] === "object"
+          ? (firstGenList[0] as Record<string, unknown>)
+          : {};
+      const genInfo =
+        firstGen.generationInfo && typeof firstGen.generationInfo === "object"
+          ? (firstGen.generationInfo as Record<string, unknown>)
+          : {};
+
+      const model =
+        (typeof llmOutput.model_name === "string" ? llmOutput.model_name : undefined) ??
+        (typeof llmOutput.model === "string" ? llmOutput.model : undefined) ??
+        start?.model ??
+        opts?.defaultModel ??
+        "agent-model";
+      const inputTokens = Number(tokenUsage.promptTokens ?? tokenUsage.input_tokens ?? tokenUsage.inputTokens ?? 0);
+      const outputTokens = Number(
+        tokenUsage.completionTokens ?? tokenUsage.output_tokens ?? tokenUsage.outputTokens ?? 0,
+      );
+      const finishReason = normalizeFinishReason(
+        typeof genInfo.finish_reason === "string" ? genInfo.finish_reason : undefined,
+        false,
+      );
+      const hasUsage = inputTokens > 0 || outputTokens > 0;
+      const costUsd = hasUsage ? estimateLlmCostUsd(model, { inputTokens, outputTokens }) : 0;
+
+      recorder.modelTurn({
+        outputText: typeof firstGen.text === "string" ? firstGen.text : "",
+        requestedModel: model,
+        returnedModel: model,
+        finishReason,
+        usage: { inputTokens, outputTokens },
+        costUsd,
+        latencyMs,
+      });
+    },
+
+    handleToolStart(tool?: unknown, input?: unknown, runId?: string): void {
+      const key = runId ?? `__tool_${++seq}`;
+      toolRuns.set(key, {
+        startedAt: Date.now(),
+        toolName: resolveLangChainToolName(tool),
+        args: tryParseJsonArgs(input),
+      });
+    },
+
+    async handleToolEnd(output?: unknown, runId?: string): Promise<void> {
+      const key = runId ?? toolRuns.keys().next().value;
+      const start = key !== undefined ? toolRuns.get(key) : undefined;
+      if (key !== undefined) toolRuns.delete(key);
+      const name = start?.toolName ?? "unknown_tool";
+      const sideEffect = resolveSideEffect(name, opts);
+      const idempotencyKey = resolveIdempotencyKeyFn(name, sideEffect, opts);
+      const recorded = recorder.wrapTool(name, sideEffect, async () => output, { idempotencyKey });
+      await recorded(start?.args ?? {});
+    },
+
+    async handleToolError(err: unknown, runId?: string): Promise<void> {
+      const key = runId ?? toolRuns.keys().next().value;
+      const start = key !== undefined ? toolRuns.get(key) : undefined;
+      if (key !== undefined) toolRuns.delete(key);
+      const name = start?.toolName ?? "unknown_tool";
+      const sideEffect = resolveSideEffect(name, opts);
+      const idempotencyKey = resolveIdempotencyKeyFn(name, sideEffect, opts);
+      const recorded = recorder.wrapTool(
+        name,
+        sideEffect,
+        async () => {
+          throw err instanceof Error ? err : new Error(String(err));
+        },
+        { idempotencyKey },
+      );
+      try {
+        await recorded(start?.args ?? {});
+      } catch {
+        // Error was already recorded on the trace; callback handler observes rather than rethrows.
+      }
+    },
+
+    unfiredFaults(): FaultSpec[] {
+      return collectDynamicUnfiredFaults(faultState);
+    },
+  };
+
+  unfiredFaultsRegistry.set(handler, () => handler.unfiredFaults());
+  return handler;
 }

@@ -46,7 +46,7 @@ import {
   type Priority,
   type TraceAssertion,
 } from './schemas.js';
-import { evaluateTiered } from './tiered-grader.js';
+import { evaluateTiered, type TieredJudgeRunner } from './tiered-grader.js';
 
 export type {
   EvalReportConfig,
@@ -72,6 +72,14 @@ export interface ReportCliOptions {
   baselinePath?: string;
   prDiffOutPath?: string;
   configPath?: string;
+  /** Per-run timeout override in milliseconds for `runGenericGoldenCatalog` (default: 60_000). */
+  runTimeoutMs?: number;
+  /** Optional cheap judge passed into `evaluateTiered` for Stage 3 rubric grading. */
+  cheapJudge?: TieredJudgeRunner;
+  /** Optional strong judge passed into `evaluateTiered` for Stage 4 escalated rubric grading. */
+  strongJudge?: TieredJudgeRunner;
+  /** Optional concurrency limit for report execution callers. */
+  concurrency?: number;
 }
 
 export interface ReportCliIo {
@@ -109,7 +117,21 @@ export async function loadEvalReportConfig(
   if (!existsSync(absPath)) {
     throw new Error(`Eval config file not found: ${absPath}`);
   }
-  const mod = (await import(pathToFileURL(absPath).href)) as EvalReportConfigModule;
+  let mod: EvalReportConfigModule;
+  try {
+    mod = (await import(pathToFileURL(absPath).href)) as EvalReportConfigModule;
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (
+      /\.tsx?$/i.test(absPath) &&
+      (code === 'ERR_UNKNOWN_FILE_EXTENSION' || code === 'ERR_MODULE_NOT_FOUND')
+    ) {
+      throw new Error(
+        `Failed to load TypeScript config '${configPath}' (${code}). Use Node.js >=22.18.0 for native TypeScript execution, rename the config to '.mjs', or run with 'npx tsx'. Original error: ${(err as Error).message}`,
+      );
+    }
+    throw err;
+  }
   const exported = mod.default ?? mod.config;
   if (!exported) {
     throw new Error(`Eval config '${configPath}' must export default or named 'config'.`);
@@ -134,32 +156,48 @@ export function parseReportCliArgs(argv: string[]): ReportCliOptions {
   let prDiffOutPath: string | undefined;
   let configPath: string | undefined;
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    const readNextValue = (flag: string): string => {
+      const eq = arg.indexOf('=');
+      if (eq !== -1) {
+        return arg.slice(eq + 1);
+      }
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('-')) {
+        i++;
+        return next;
+      }
+      throw new Error(`Flag '${flag}' requires a value.`);
+    };
+
     if (arg === '--mode=nightly' || arg === 'nightly') {
       mode = 'nightly';
       explicitMode = true;
     } else if (arg === '--mode=pr' || arg === 'pr') {
       mode = 'pr';
       explicitMode = true;
-    } else if (arg.startsWith('--mode=')) {
-      const val = arg.slice('--mode='.length);
+    } else if (arg.startsWith('--mode=') || arg === '--mode') {
+      const val = readNextValue('--mode');
       if (val !== 'pr' && val !== 'nightly') {
         throw new Error(`Unsupported --mode='${val}'. Expected 'pr' or 'nightly'.`);
       }
       mode = val;
       explicitMode = true;
-    } else if (arg.startsWith('--out-dir=')) {
-      outDir = arg.slice('--out-dir='.length).trim() || 'reports';
-    } else if (arg.startsWith('--target=')) {
-      const parsed = Number.parseFloat(arg.slice('--target='.length));
+    } else if (arg.startsWith('--out-dir=') || arg === '--out-dir') {
+      outDir = readNextValue('--out-dir').trim() || 'reports';
+    } else if (arg.startsWith('--target=') || arg === '--target') {
+      const val = readNextValue('--target');
+      const parsed = Number.parseFloat(val);
       if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
-        throw new Error(`Invalid --target value in '${arg}'. Expected float in [0, 1].`);
+        throw new Error(`Invalid --target value in '${val}'. Expected float in [0, 1].`);
       }
       explicitTarget = parsed;
-    } else if (arg.startsWith('--budget=')) {
-      const parsed = Number.parseFloat(arg.slice('--budget='.length));
+    } else if (arg.startsWith('--budget=') || arg === '--budget') {
+      const val = readNextValue('--budget');
+      const parsed = Number.parseFloat(val);
       if (!Number.isFinite(parsed) || parsed < 0) {
-        throw new Error(`Invalid --budget value in '${arg}'. Expected non-negative number in USD.`);
+        throw new Error(`Invalid --budget value in '${val}'. Expected non-negative number in USD.`);
       }
       budgetCapUsd = parsed;
     } else if (arg === '--enforce-gate') {
@@ -170,18 +208,18 @@ export function parseReportCliArgs(argv: string[]): ReportCliOptions {
       record = true;
     } else if (arg === '--changed-only') {
       changedOnly = true;
-    } else if (arg.startsWith('--history=')) {
-      historyPath = arg.slice('--history='.length).trim() || undefined;
+    } else if (arg.startsWith('--history=') || arg === '--history') {
+      historyPath = readNextValue('--history').trim() || undefined;
     } else if (arg === '--no-history-write') {
       noHistoryWrite = true;
     } else if (arg === '--include-quarantined') {
       includeQuarantined = true;
-    } else if (arg.startsWith('--baseline=')) {
-      baselinePath = arg.slice('--baseline='.length).trim() || undefined;
-    } else if (arg.startsWith('--pr-diff-out=')) {
-      prDiffOutPath = arg.slice('--pr-diff-out='.length).trim() || undefined;
-    } else if (arg.startsWith('--config=')) {
-      configPath = arg.slice('--config='.length).trim() || undefined;
+    } else if (arg.startsWith('--baseline=') || arg === '--baseline') {
+      baselinePath = readNextValue('--baseline').trim() || undefined;
+    } else if (arg.startsWith('--pr-diff-out=') || arg === '--pr-diff-out') {
+      prDiffOutPath = readNextValue('--pr-diff-out').trim() || undefined;
+    } else if (arg.startsWith('--config=') || arg === '--config') {
+      configPath = readNextValue('--config').trim() || undefined;
     }
   }
 
@@ -243,7 +281,7 @@ async function runGenericGoldenCatalog(
   const ledger = new InMemorySpendLedger({
     windowMs: 60 * 60 * 1000,
     maxCostUsd: options.budgetCapUsd ?? (options.mode === 'nightly' ? 5.0 : 1.0),
-    maxRuns: 500,
+    maxRuns: Math.max(500, selectedCases.length * 10 + 50),
   });
   const ledgerKey = `ci:${options.mode}`;
   const caseInputs: EvalCaseInput[] = [];
@@ -276,7 +314,7 @@ async function runGenericGoldenCatalog(
           {
             maxCostUsd: 0.1,
             maxSteps: Math.max(8, (curated.maxSteps ?? 6) * 2 + 4),
-            maxMs: 5_000,
+            maxMs: options.runTimeoutMs ?? 60_000,
             maxRetriesPerTool: 2,
             maxIdenticalCalls: 3,
           },
@@ -292,6 +330,8 @@ async function runGenericGoldenCatalog(
             outputAssertions,
             isBlocker: priority === 'blocker',
             forbidPiiInOutput: true,
+            ...(options.cheapJudge ? { cheapJudge: options.cheapJudge } : {}),
+            ...(options.strongJudge ? { strongJudge: options.strongJudge } : {}),
           });
           const allProblems = [...validateTrace(res.trace), ...grade.problems];
           return {

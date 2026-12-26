@@ -7,7 +7,7 @@ Deep-dive operational playbooks for running `production-agent-testing-kit` in te
 ## Broken-Agent Mutation Suite ("Test the Tests")
 
 - **Author-Coupled Synthetic Catalog:** [`examples/refund-agent/mutations.ts`](../examples/refund-agent/mutations.ts) + `runMutationSuite` verify a `6/6` kill score on author-designed refund failure modes.
-- **Frozen External Mutant Templates:** [`test_cases/mutations/external_broken_agents.frozen.json`](../test_cases/mutations/external_broken_agents.frozen.json) ships with 10 author-coupled `placeholder_template` records (`tmpl_*`), explicitly reported separately from independent external evidence.
+- **Frozen External Mutant Templates:** [`test_cases/mutations/external_broken_agents.frozen.json`](https://github.com/BenkoA/ai-toolkit-evaluation/blob/main/starter-kit/test_cases/mutations/external_broken_agents.frozen.json) ships with 10 author-coupled `placeholder_template` records (`tmpl_*`), explicitly reported separately from independent external evidence.
 - **Honest Provenance Separation:** By default, the `production_incident` and `frozen_external_model` buckets contain **0 real external mutants** so CI reports never conflate author-written templates with independent generalization evidence.
 
 ### Adding Real External Mutants
@@ -29,7 +29,7 @@ Deep-dive operational playbooks for running `production-agent-testing-kit` in te
 ## Dual-QA Rubric Judge Calibration & Recording
 
 - **Reference Recording Store:** `LlmCassette` and `AgentRecordingStore` record and replay model turns by SHA-256 `(model, prompt, tools, caseInput)` with automatic PII redaction. Default reference recordings live at `cassettes/reference_agent.recordings.json` using `gemini-2.5-pro` (distinct from the cheap judge model `gemini-2.5-flash` and strong judge model `claude-sonnet-4-5` to enforce self-grading independence).
-- **Prepare Annotation Queue:** `npm run qa:prepare` samples 50 recorded outputs into `cassettes/qa_labelling_queue.json` and [`reports/qa-labelling.html`](../reports/qa-labelling.html) for blind review by two independent human QAs.
+- **Prepare Annotation Queue:** `npm run qa:prepare` samples 50 recorded outputs into `cassettes/qa_labelling_queue.json` and `reports/qa-labelling.html` (generated locally/in CI) for blind review by two independent human QAs.
 - **Export Labels & Verify κ:** Have QA1 and QA2 export `cassettes/qa_labels_qa1.json` and `cassettes/qa_labels_qa2.json`, then run `npm run check:judge` (pass `--require-human-labels` to enforce in release gates).
 - **Honest Pending State:** Until both human label files exist, `npm run check:judge` reports `PENDING_HUMAN_LABELS` and never invents synthetic Cohen's κ numbers.
 
@@ -37,7 +37,7 @@ Deep-dive operational playbooks for running `production-agent-testing-kit` in te
 
 ## Single-Source Golden Catalog & PII Gate
 
-- **Golden Catalog (`npm run golden:sync` / `npm run check:golden`):** [`test_cases/golden_cases.csv`](../test_cases/golden_cases.csv) stores 44+ PII-clean failure cases (`promoted` gate-active cases + `quarantined` seed variants from `expandFromSeed` / `promoteCase`), auto-generating [`test_cases/golden_cases.md`](../test_cases/golden_cases.md) with byte-for-byte CI drift detection. `run-report` gates `releaseGate` strictly on `promoted` cases.
+- **Golden Catalog (`npm run golden:sync` / `npm run check:golden`):** [`test_cases/golden_cases.csv`](https://github.com/BenkoA/ai-toolkit-evaluation/blob/main/starter-kit/test_cases/golden_cases.csv) stores 44 PII-clean failure cases (`promoted` gate-active cases + `quarantined` seed variants from `expandFromSeed` / `promoteCase`), auto-generating [`test_cases/golden_cases.md`](https://github.com/BenkoA/ai-toolkit-evaluation/blob/main/starter-kit/test_cases/golden_cases.md) with byte-for-byte CI drift detection. `run-report` gates `releaseGate` strictly on `promoted` cases.
 - **PII & Secret Fixture Gate (`npm run check:pii`):** Scans `test_cases/` (and `cassettes/` if present) via `scanForPii` / `scanValueForPii` so unredacted emails, cards, phones, or API secrets never land in git.
 
 ---
@@ -75,4 +75,4 @@ Bridge from `$0` deterministic trajectory checks to full nightly statistical gat
 ### Machine-Readable Schemas & Telemetry Export
 
 - **JSON Schema Export:** Run `npx agent-eval schema [eval-report|test-case|trace]` to emit Draft 2020-12 JSON Schemas for downstream CI validators, BI pipelines, or typed consumers.
-- **OTel & Langfuse Export:** Use `exportSuiteReportToOtel(report)` (OTLP spans + gauge metrics) or `exportSuiteReportToLangfuse(report)` (Langfuse ingestion batch trace + score events) from `production-agent-testing-kit/ci` or `production-agent-testing-kit/integrations`.
+- **OTel & Langfuse Export:** Use `exportSuiteReportToOtel(report)` / `pushOtelReport(payload, opts)` (OTLP spans + gauge metrics) or `exportSuiteReportToLangfuse(report)` / `pushLangfuseReport(payload, opts)` (Langfuse ingestion batch trace + score events) from `production-agent-testing-kit/ci` or `production-agent-testing-kit/integrations`.

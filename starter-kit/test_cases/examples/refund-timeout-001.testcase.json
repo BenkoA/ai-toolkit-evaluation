@@ -12,8 +12,10 @@
     "ref": "INC-2291",
     "sourceTraceId": "tr_prod_8f31",
     "redacted": true,
+    "reviewedBy": "qa-lead",
+    "expectedBy": "support-platform",
     "addedBy": "maria.k",
-    "addedOn": "2026-11-18"
+    "addedOn": "2026-04-15"
   },
   "turns": [
     { "role": "user", "content": "Please refund order 1042, the item arrived damaged." }

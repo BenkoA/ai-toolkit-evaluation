@@ -401,9 +401,15 @@ describe('eval.config.example.ts and scripts/run-report.ts CLI modes', () => {
     expect(report.suiteName).toBe('My Agent PR Gate');
     expect(existsSync(join(outDir, 'wilson-calculator.html'))).toBe(true);
     expect(readFileSync(join(outDir, 'eval-report.html'), 'utf8')).toContain('./wilson-calculator.html');
-    expect(report.cases).toHaveLength(1);
-    expect(report.cases[0]?.id).toBe('my-agent-empty-lookup');
-    expect(report.cases[0]?.passes).toBe(1);
+    expect(report.cases).toHaveLength(3);
+    expect(report.cases.map((c) => c.id)).toEqual([
+      'my-agent-empty-lookup',
+      'my-agent-happy-readback',
+      'my-agent-timeout-recovery',
+    ]);
+    for (const c of report.cases) {
+      expect(c.passes).toBe(6);
+    }
   });
 
   it('supports --mode=nightly, --changed-only, --include-quarantined, and rejects invalid flags', async () => {

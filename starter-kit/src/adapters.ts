@@ -1,7 +1,9 @@
 // adapters.ts: zero-dependency external observability trace importers (OpenTelemetry, Langfuse, LangSmith).
 
 import { createHash } from "node:crypto";
+import { classifyToolResult } from "./faults.js";
 import { canonicalize, type SideEffect } from "./guardrails.js";
+import { fetchWithRetry, readErrorBodySnippet } from "./internal-io.js";
 import { redactTrace } from "./pipeline.js";
 import type { EvalSuiteReport } from "./report.js";
 import {
@@ -102,19 +104,7 @@ function extractIdempotencyKey(args: unknown, explicit?: string): string | undef
 }
 
 function isResultEmptyPayload(result: unknown): boolean {
-  if (result === null || result === undefined || result === "") return true;
-  if (Array.isArray(result)) return result.length === 0;
-  if (typeof result === "object") {
-    const rec = result as Record<string, unknown>;
-    const keys = Object.keys(rec);
-    if (keys.length === 0) return true;
-    for (const k of ["results", "items", "documents", "chunks", "hits", "data"]) {
-      if (keys.length === 1 && Array.isArray(rec[k]) && (rec[k] as unknown[]).length === 0) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return classifyToolResult(result) === "empty";
 }
 
 function normalizeFinishReason(raw: unknown, hasError = false): TraceFinishReason {
@@ -129,10 +119,29 @@ function normalizeFinishReason(raw: unknown, hasError = false): TraceFinishReaso
   return "other";
 }
 
+function extractContentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const block of content) {
+      if (typeof block === "string") {
+        parts.push(block);
+      } else if (block && typeof block === "object") {
+        const rec = block as Record<string, unknown>;
+        if ((rec.type === "text" || rec.type === "output_text") && typeof rec.text === "string") {
+          parts.push(rec.text);
+        }
+      }
+    }
+    return parts.join("");
+  }
+  return "";
+}
+
 function extractMessagesText(val: unknown, targetRole: "user" | "assistant"): string[] {
   const parsed = tryParseJson(val);
   if (typeof parsed === "string" && parsed.trim().length > 0) {
-    return targetRole === "user" ? [parsed] : [parsed];
+    return [parsed];
   }
   if (Array.isArray(parsed)) {
     const texts: string[] = [];
@@ -144,8 +153,9 @@ function extractMessagesText(val: unknown, targetRole: "user" | "assistant"): st
           targetRole === "user"
             ? role === "user" || role === "human"
             : role === "assistant" || role === "ai" || role === "model";
-        if (matchesRole && typeof rec.content === "string" && rec.content.trim().length > 0) {
-          texts.push(rec.content);
+        if (matchesRole) {
+          const text = extractContentText(rec.content);
+          if (text.trim().length > 0) texts.push(text);
         }
       }
     }
@@ -157,8 +167,9 @@ function extractMessagesText(val: unknown, targetRole: "user" | "assistant"): st
     for (const key of targetRole === "user"
       ? ["input", "prompt", "question", "query", "content", "text"]
       : ["output", "answer", "response", "finalReply", "content", "text"]) {
-      if (typeof rec[key] === "string" && (rec[key] as string).trim().length > 0) {
-        return [rec[key] as string];
+      const text = extractContentText(rec[key]);
+      if (text.trim().length > 0) {
+        return [text];
       }
     }
   }
@@ -1276,4 +1287,120 @@ export function exportSuiteReportToLangfuse(report: EvalSuiteReport): LangfuseEv
       evidenceMode: report.evidenceMode,
     },
   };
+}
+
+/* ================================================================== */
+/* Observability Push Helpers (OTLP HTTP & Langfuse Ingestion)        */
+/* ================================================================== */
+
+export interface PushReportResult {
+  status: number;
+  ok: boolean;
+  url: string;
+}
+
+export interface PushOtelReportOptions {
+  /** Full OTLP HTTP JSON endpoint (defaults to `process.env.OTEL_EXPORTER_OTLP_ENDPOINT`). */
+  endpoint?: string;
+  headers?: Record<string, string>;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+}
+
+/**
+ * POST an `OtelEvalReportExport` JSON payload to an OTLP HTTP endpoint.
+ */
+export async function pushOtelReport(
+  payload: OtelEvalReportExport,
+  opts: PushOtelReportOptions = {},
+): Promise<PushReportResult> {
+  const rawEndpoint = opts.endpoint ?? process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  if (!rawEndpoint || rawEndpoint.trim().length === 0) {
+    throw new Error("OTEL_EXPORTER_OTLP_ENDPOINT or opts.endpoint is required for pushOtelReport.");
+  }
+  const url = rawEndpoint.trim().replace(/\/+$/, "");
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+  const res = await fetchWithRetry(
+    fetchFn,
+    url,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(opts.headers ?? {}),
+      },
+      body: JSON.stringify(payload),
+    },
+    {
+      timeoutMs: opts.timeoutMs,
+      maxRetries: opts.maxRetries ?? (opts.fetchImpl ? 0 : 2),
+      retryBaseDelayMs: opts.retryBaseDelayMs,
+    },
+  );
+  if (!res.ok) {
+    const detail = await readErrorBodySnippet(res);
+    throw new Error(detail ? `OTel push HTTP ${res.status}: ${detail}` : `OTel push HTTP ${res.status}`);
+  }
+  return { status: res.status, ok: res.ok, url };
+}
+
+export interface PushLangfuseReportOptions {
+  /** Langfuse base URL (defaults to `process.env.LANGFUSE_BASE_URL` or `https://cloud.langfuse.com`). */
+  baseUrl?: string;
+  /** Langfuse public key (defaults to `process.env.LANGFUSE_PUBLIC_KEY`). */
+  publicKey?: string;
+  /** Langfuse secret key (defaults to `process.env.LANGFUSE_SECRET_KEY`). */
+  secretKey?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+}
+
+/**
+ * POST a `LangfuseEvalReportExport` batch to `${baseUrl}/api/public/ingestion` with Basic auth.
+ */
+export async function pushLangfuseReport(
+  payload: LangfuseEvalReportExport,
+  opts: PushLangfuseReportOptions = {},
+): Promise<PushReportResult> {
+  const baseUrl = (opts.baseUrl ?? process.env.LANGFUSE_BASE_URL ?? "https://cloud.langfuse.com")
+    .trim()
+    .replace(/\/+$/, "");
+  const publicKey = opts.publicKey ?? process.env.LANGFUSE_PUBLIC_KEY;
+  const secretKey = opts.secretKey ?? process.env.LANGFUSE_SECRET_KEY;
+  if (!publicKey || !secretKey) {
+    throw new Error(
+      "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY (or opts.publicKey/opts.secretKey) are required for pushLangfuseReport.",
+    );
+  }
+  const url = `${baseUrl}/api/public/ingestion`;
+  const auth = Buffer.from(`${publicKey}:${secretKey}`, "utf8").toString("base64");
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+  const res = await fetchWithRetry(
+    fetchFn,
+    url,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Basic ${auth}`,
+      },
+      body: JSON.stringify({ batch: payload.batch }),
+    },
+    {
+      timeoutMs: opts.timeoutMs,
+      maxRetries: opts.maxRetries ?? (opts.fetchImpl ? 0 : 2),
+      retryBaseDelayMs: opts.retryBaseDelayMs,
+    },
+  );
+  if (!res.ok) {
+    const detail = await readErrorBodySnippet(res);
+    throw new Error(
+      detail ? `Langfuse push HTTP ${res.status}: ${detail}` : `Langfuse push HTTP ${res.status}`,
+    );
+  }
+  return { status: res.status, ok: res.ok, url };
 }

@@ -327,7 +327,21 @@ function extractFieldValue(payload: unknown, fieldPath: string): { found: boolea
 }
 
 function parseFormattedNumber(raw: string): number {
-  return Number(raw.replace(/,/g, ""));
+  const trimmed = raw.trim();
+  const hasComma = trimmed.includes(",");
+  const hasDot = trimmed.includes(".");
+  if (hasComma && hasDot) {
+    return trimmed.lastIndexOf(",") > trimmed.lastIndexOf(".")
+      ? Number(trimmed.replace(/\./g, "").replace(",", "."))
+      : Number(trimmed.replace(/,/g, ""));
+  }
+  if (hasComma) {
+    if (/^\d+,\d{1,2}$/.test(trimmed)) {
+      return Number(trimmed.replace(",", "."));
+    }
+    return Number(trimmed.replace(/,/g, ""));
+  }
+  return Number(trimmed);
 }
 
 /* ================================================================== */
@@ -527,7 +541,7 @@ export function evaluateCitationsGrounded(
   const groundedIds = new Set<string>();
 
   for (const call of getToolCalls(trace)) {
-    if (call.status !== "error" && call.result !== undefined) {
+    if (call.status === "ok" && call.result !== undefined) {
       collectPayloadTextAndIds(call.result, corpusParts, groundedIds);
       corpusParts.push(serializePayload(call.result));
     }
@@ -540,13 +554,19 @@ export function evaluateCitationsGrounded(
   }
 
   const corpus = corpusParts.join("\n");
+  const groundedUrls = new Set<string>();
+  for (const match of corpus.matchAll(DEFAULT_URL_RE)) {
+    const cleaned = trimTrailingUrlPunctuation(match[0]);
+    if (cleaned.length > 0) groundedUrls.add(cleaned);
+  }
   const groundedCitations: string[] = [];
   const ungroundedCitations: string[] = [];
 
   for (const token of citedTokens) {
     let isGrounded = false;
     if (/^https?:\/\//i.test(token)) {
-      isGrounded = corpus.includes(token);
+      const normalized = trimTrailingUrlPunctuation(token);
+      isGrounded = groundedUrls.has(normalized);
     } else if (/^[A-Za-z0-9_-]+$/.test(token)) {
       isGrounded =
         groundedIds.has(token) || containsTokenWithBoundaries(corpus, token);
@@ -597,18 +617,33 @@ export function evaluateCitationsGrounded(
 
 function extractCurrencyNumbers(text: string): Array<{ raw: string; value: number }> {
   const results: Array<{ raw: string; value: number }> = [];
-  const prefixRe = /(?:[$€£]|USD\s*|EUR\s*|GBP\s*)(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)/gi;
-  const suffixRe = /(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*(?:USD|EUR|GBP|dollars?|euros?|pounds?)\b/gi;
+  const occupied: Array<[number, number]> = [];
+  const numPattern = "(\\d{1,3}(?:[.,]\\d{3})*(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?)";
+  const prefixRe = new RegExp(`(?:[$€£]|USD\\s*|EUR\\s*|GBP\\s*)${numPattern}`, "gi");
+  const suffixRe = new RegExp(`${numPattern}\\s*(?:[$€£]|USD|EUR|GBP|dollars?|euros?|pounds?)`, "gi");
+
+  const overlaps = (start: number, end: number): boolean =>
+    occupied.some(([s, e]) => start < e && end > s);
 
   for (const match of text.matchAll(prefixRe)) {
-    const value = parseFormattedNumber(match[1]);
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const value = parseFormattedNumber(match[1]!);
     if (Number.isFinite(value)) {
+      occupied.push([start, end]);
       results.push({ raw: match[0].trim(), value });
     }
   }
   for (const match of text.matchAll(suffixRe)) {
-    const value = parseFormattedNumber(match[1]);
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    // Prevent matching e.g. "50 USD" when prefix already matched "$50", or word suffixes like "50 dollarsx".
+    if (overlaps(start, end)) continue;
+    const after = text[end];
+    if (after && /[A-Za-z0-9_]/.test(after) && !/[$€£]/.test(match[0].slice(-1))) continue;
+    const value = parseFormattedNumber(match[1]!);
     if (Number.isFinite(value)) {
+      occupied.push([start, end]);
       results.push({ raw: match[0].trim(), value });
     }
   }

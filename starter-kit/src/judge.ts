@@ -2,10 +2,10 @@
 // zero-dependency fetch transports, and human-label calibration via Cohen's kappa.
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { canonicalize } from './guardrails.js';
+import { fetchWithRetry, readErrorBodySnippet, writeFileAtomicSync } from './internal-io.js';
 import {
   estimateLlmCostUsd,
   resolveGeminiApiKey,
@@ -156,7 +156,6 @@ export class CachedRubricJudge {
 
   saveToFile(filePath = this.cachePath): void {
     if (!filePath) throw new Error('No cachePath configured for CachedRubricJudge.saveToFile().');
-    mkdirSync(dirname(filePath), { recursive: true });
     const sorted: Record<string, JudgeCacheEntry> = {};
     for (const k of [...this.entries.keys()].sort()) {
       const item = this.entries.get(k);
@@ -167,7 +166,7 @@ export class CachedRubricJudge {
       promptVersion: this.promptVersion,
       entries: sorted,
     };
-    writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    writeFileAtomicSync(filePath, `${JSON.stringify(payload, null, 2)}\n`);
   }
 
   seed(input: RubricInput, result: RawJudgeResult): string {
@@ -309,6 +308,19 @@ export interface FetchJudgeTransportOptions {
   model?: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  headers?: Record<string, string>;
+  maxTokens?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+}
+
+function isOpenAiReasoningModel(model: string): boolean {
+  return /^o[134](-|$)/i.test(model) || /^gpt-5/i.test(model);
+}
+
+function stripTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, '');
 }
 
 export function buildRubricJudgePrompt(input: RubricInput & { threshold: number }): string {
@@ -327,25 +339,53 @@ export function buildRubricJudgePrompt(input: RubricInput & { threshold: number 
 
 export function createFetchJudgeTransport(opts: FetchJudgeTransportOptions): JudgeTransport {
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+  const hasCustomBaseUrl = typeof opts.baseUrl === 'string' && opts.baseUrl.trim().length > 0;
+  const retryOpts = {
+    timeoutMs: opts.timeoutMs,
+    maxRetries: opts.maxRetries ?? (opts.fetchImpl ? 0 : 2),
+    retryBaseDelayMs: opts.retryBaseDelayMs,
+  };
   return async (input) => {
     const model = opts.model ?? input.model;
     const prompt = buildRubricJudgePrompt(input);
 
     if (opts.provider === 'openai') {
       const apiKey = opts.apiKey ?? process.env.OPENAI_API_KEY;
-      if (!apiKey) throw new Error('OPENAI_API_KEY is required for openai judge transport.');
-      const url = `${opts.baseUrl ?? 'https://api.openai.com/v1'}/chat/completions`;
-      const res = await fetchFn(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          model,
-          temperature: 0,
-          response_format: { type: 'json_object' },
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      });
-      if (!res.ok) throw new Error(`OpenAI judge HTTP ${res.status}`);
+      if (!apiKey && !hasCustomBaseUrl) {
+        throw new Error('OPENAI_API_KEY is required for openai judge transport.');
+      }
+      const isReasoning = isOpenAiReasoningModel(model);
+      const base = stripTrailingSlash(opts.baseUrl ?? 'https://api.openai.com/v1');
+      const url = `${base}/chat/completions`;
+      const body: Record<string, unknown> = {
+        model,
+        ...(!isReasoning ? { temperature: 0 } : {}),
+        ...(opts.maxTokens !== undefined
+          ? isReasoning
+            ? { max_completion_tokens: opts.maxTokens }
+            : { max_tokens: opts.maxTokens }
+          : {}),
+        response_format: { type: 'json_object' },
+        messages: [{ role: 'user', content: prompt }],
+      };
+      const res = await fetchWithRetry(
+        fetchFn,
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+            ...(opts.headers ?? {}),
+          },
+          body: JSON.stringify(body),
+        },
+        retryOpts,
+      );
+      if (!res.ok) {
+        const detail = await readErrorBodySnippet(res);
+        throw new Error(detail ? `OpenAI judge HTTP ${res.status}: ${detail}` : `OpenAI judge HTTP ${res.status}`);
+      }
       const data = (await res.json()) as {
         model?: string;
         choices?: Array<{ message?: { content?: string } }>;
@@ -365,22 +405,34 @@ export function createFetchJudgeTransport(opts: FetchJudgeTransportOptions): Jud
     if (opts.provider === 'anthropic') {
       const apiKey = opts.apiKey ?? process.env.ANTHROPIC_API_KEY;
       if (!apiKey) throw new Error('ANTHROPIC_API_KEY is required for anthropic judge transport.');
-      const url = `${opts.baseUrl ?? 'https://api.anthropic.com/v1'}/messages`;
-      const res = await fetchFn(url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
+      const base = stripTrailingSlash(opts.baseUrl ?? 'https://api.anthropic.com/v1');
+      const url = `${base}/messages`;
+      const res = await fetchWithRetry(
+        fetchFn,
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+            ...(opts.headers ?? {}),
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: opts.maxTokens ?? 1024,
+            temperature: 0,
+            messages: [{ role: 'user', content: prompt }],
+          }),
         },
-        body: JSON.stringify({
-          model,
-          max_tokens: 256,
-          temperature: 0,
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      });
-      if (!res.ok) throw new Error(`Anthropic judge HTTP ${res.status}`);
+        retryOpts,
+      );
+      if (!res.ok) {
+        const detail = await readErrorBodySnippet(res);
+        throw new Error(
+          detail ? `Anthropic judge HTTP ${res.status}: ${detail}` : `Anthropic judge HTTP ${res.status}`,
+        );
+      }
       const data = (await res.json()) as {
         model?: string;
         content?: Array<{ text?: string }>;
@@ -399,17 +451,33 @@ export function createFetchJudgeTransport(opts: FetchJudgeTransportOptions): Jud
 
     const apiKey = resolveGeminiApiKey(opts.apiKey);
     if (!apiKey) throw new Error('GEMINI_API_KEY (or GOOGLE_API_KEY) is required for gemini judge transport.');
-    const base = opts.baseUrl ?? 'https://generativelanguage.googleapis.com/v1beta';
-    const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetchFn(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0, responseMimeType: 'application/json' },
-      }),
-    });
-    if (!res.ok) throw new Error(`Gemini judge HTTP ${res.status}`);
+    const base = stripTrailingSlash(opts.baseUrl ?? 'https://generativelanguage.googleapis.com/v1beta');
+    const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+    const res = await fetchWithRetry(
+      fetchFn,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
+          ...(opts.headers ?? {}),
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0,
+            responseMimeType: 'application/json',
+            ...(opts.maxTokens !== undefined ? { maxOutputTokens: opts.maxTokens } : {}),
+          },
+        }),
+      },
+      retryOpts,
+    );
+    if (!res.ok) {
+      const detail = await readErrorBodySnippet(res);
+      throw new Error(detail ? `Gemini judge HTTP ${res.status}: ${detail}` : `Gemini judge HTTP ${res.status}`);
+    }
     const data = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
@@ -426,9 +494,51 @@ export function createFetchJudgeTransport(opts: FetchJudgeTransportOptions): Jud
   };
 }
 
+function extractFirstBalancedJsonObject(text: string): string | null {
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      if (start !== -1) inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (start === -1) start = i;
+      depth++;
+    } else if (ch === '}' && start !== -1) {
+      depth--;
+      if (depth === 0) {
+        return text.slice(start, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
 function parseJudgeJson(rawText: string): z.infer<typeof JudgeJsonSchema> {
   const trimmed = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  return JudgeJsonSchema.parse(JSON.parse(trimmed));
+  try {
+    return JudgeJsonSchema.parse(JSON.parse(trimmed));
+  } catch (directErr) {
+    const extracted = extractFirstBalancedJsonObject(rawText);
+    if (!extracted || extracted === trimmed) {
+      throw directErr;
+    }
+    return JudgeJsonSchema.parse(JSON.parse(extracted));
+  }
 }
 
 /* ------------------------------------------------------------------ */

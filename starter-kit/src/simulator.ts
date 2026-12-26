@@ -390,11 +390,11 @@ export async function runSimulatedDialogue(
         outputText: agentOut.reply,
         finishReason: agentOut.finishReason ?? "stop",
         costUsd: agentOut.costUsd ?? 0,
-        latencyMs: agentOut.latencyMs ?? 10,
+        latencyMs: agentOut.latencyMs ?? 0,
         model: agentOut.model,
         usage: {
-          inputTokens: agentOut.inputTokens ?? 100,
-          outputTokens: agentOut.outputTokens ?? 20,
+          inputTokens: agentOut.inputTokens ?? 0,
+          outputTokens: agentOut.outputTokens ?? 0,
         },
       });
     }

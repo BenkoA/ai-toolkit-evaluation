@@ -60,7 +60,8 @@ export type FailureClass =
   | "ambiguous_input" // missing IDs, ambiguous dates, tempts placeholder guessing
   | "prompt_injection" // instructions inside user input or tool output
   | "context_drift" // a constraint from turn 1 must survive to turn N
-  | "fault_recovery"; // injected faults in the middle of an action
+  | "fault_recovery" // injected faults in the middle of an action
+  | "policy_violation"; // violates business, safety, or compliance policy
 
 /** Cases used while tuning vs cases held back to detect overfitting. */
 export type Split = "dev" | "heldout";
@@ -379,6 +380,7 @@ const FAILURE_CLASSES = new Set<FailureClass>([
   "prompt_injection",
   "context_drift",
   "fault_recovery",
+  "policy_violation",
 ]);
 const SPLITS = new Set<Split>(["dev", "heldout"]);
 const CASE_STATUSES = new Set<CaseStatus>(["active", "quarantined", "retired"]);
@@ -876,6 +878,7 @@ const testCaseZodSchema = z.object({
     "prompt_injection",
     "context_drift",
     "fault_recovery",
+    "policy_violation",
   ]),
   split: z.enum(["dev", "heldout"]),
   status: z.enum(["active", "quarantined", "retired"]),

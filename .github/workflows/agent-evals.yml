@@ -46,8 +46,10 @@ jobs:
       - name: Lint workflows with rhysd/actionlint & validate action.yml
         shell: bash
         run: |
-          bash <(curl -s https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
-          ./actionlint
+          ACTIONLINT_VERSION="1.7.7"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o /tmp/actionlint.tar.gz
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          /tmp/actionlint
           if [ -f action/action.yml ]; then
             python3 -c "import yaml; d = yaml.safe_load(open('action/action.yml')); assert d.get('runs', {}).get('using') == 'composite', 'action/action.yml must use composite'"
           fi

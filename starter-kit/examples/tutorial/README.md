@@ -3,8 +3,14 @@
 Run all three lessons locally in under a second (zero API keys, zero network calls):
 
 ```bash
+# Inside the monorepo:
 npm run tutorial
+
+# From an npm-installed consumer project (or inside examples/tutorial):
+npx vitest run examples/tutorial
 ```
+
+> **Note for `examples/refund-agent`:** Running `node examples/refund-agent/run.ts` directly uses Node.js >=22.18 native TypeScript stripping (which requires `.ts` relative import extensions). Use `npx tsx` if running on Node 20 LTS.
 
 ---
 

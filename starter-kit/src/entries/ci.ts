@@ -10,6 +10,8 @@ export * from '../qa-labelling-html.js';
 export {
   exportSuiteReportToOtel,
   exportSuiteReportToLangfuse,
+  pushOtelReport,
+  pushLangfuseReport,
   type OtelAttributeValue,
   type OtelAttribute,
   type OtelExportSpan,
@@ -20,4 +22,7 @@ export {
   type LangfuseScoreCreateBody,
   type LangfuseIngestionEvent,
   type LangfuseEvalReportExport,
+  type PushReportResult,
+  type PushOtelReportOptions,
+  type PushLangfuseReportOptions,
 } from '../adapters.js';

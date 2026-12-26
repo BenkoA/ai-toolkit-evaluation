@@ -383,18 +383,44 @@ export async function evaluateMultiRun(
   runs = 5,
   minLowerBound = 0.5,
   confidence: WilsonConfidence = 0.95,
+  concurrency = 1,
 ): Promise<MultiRunReport> {
-  let successes = 0;
-  const errors: string[] = [];
-
-  for (let i = 0; i < runs; i++) {
-    try {
-      await fn(i);
-      successes++;
-    } catch (err) {
-      errors.push(`Run ${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  if (!Number.isInteger(runs) || runs < 1) {
+    throw new RangeError(`evaluateMultiRun runs must be an integer >= 1, got ${runs}`);
   }
+  if (!Number.isFinite(minLowerBound) || minLowerBound < 0 || minLowerBound > 1) {
+    throw new RangeError(`evaluateMultiRun minLowerBound must be in [0, 1], got ${minLowerBound}`);
+  }
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new RangeError(`evaluateMultiRun concurrency must be an integer >= 1, got ${concurrency}`);
+  }
+
+  const passedFlags = new Array<boolean>(runs).fill(false);
+  const errorsByIndex = new Array<string | undefined>(runs);
+  let nextIdx = 0;
+
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      const i = nextIdx++;
+      if (i >= runs) return;
+      try {
+        await fn(i);
+        passedFlags[i] = true;
+      } catch (err) {
+        errorsByIndex[i] = `Run ${i + 1}: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+  };
+
+  const workerCount = Math.min(concurrency, runs);
+  if (workerCount <= 1) {
+    await runWorker();
+  } else {
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  }
+
+  const successes = passedFlags.filter(Boolean).length;
+  const errors = errorsByIndex.filter((e): e is string => e !== undefined);
 
   const interval = wilson(successes, runs, WILSON_Z_SCORES[confidence]);
   return {
@@ -432,6 +458,13 @@ export async function evaluateSequential(
   maxRuns = 8,
   confidence: WilsonConfidence = 0.95,
 ): Promise<SequentialRunReport> {
+  if (!Number.isInteger(initialRuns) || initialRuns < 1) {
+    throw new RangeError(`evaluateSequential initialRuns must be an integer >= 1, got ${initialRuns}`);
+  }
+  if (!Number.isInteger(maxRuns) || maxRuns < initialRuns) {
+    throw new RangeError(`evaluateSequential maxRuns (${maxRuns}) must be an integer >= initialRuns (${initialRuns})`);
+  }
+
   let successes = 0;
   let total = 0;
   const errors: string[] = [];

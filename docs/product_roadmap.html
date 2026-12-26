@@ -334,7 +334,7 @@
       <em>"Stop testing AI agents like static chatbots. Catch silent tool failures, verify multi-step execution trajectories, and turn production bugs into automated CI regression tests in one click."</em>
     </div>
     <p>
-      Most existing evaluation content covers high-level prompting theory or static benchmark tooling (Promptfoo, DeepEval). When teams deploy real-world agents with external tool calls (RAG, database writes, payment APIs), they encounter failure modes that static text assertions fail to detect:
+      Existing tools excel at complementary jobs: <strong>Promptfoo</strong> for prompt red-teaming and matrices, <strong>DeepEval / Ragas</strong> for Python LLM &amp; RAG metrics, <strong>Inspect AI</strong> for frontier-model research benchmarks, and <strong>LangSmith / Braintrust</strong> for hosted tracing. When TypeScript teams deploy agents with external tool calls (RAG, database writes, payment APIs), they still need a zero-backend CI merge gate that catches:
     </p>
     <ul>
       <li><strong>"Right Answer, Wrong Path":</strong> An agent reaches the correct final text via an unintended, fragile tool loop.</li>
@@ -345,23 +345,22 @@
 
   <!-- 2. PRODUCT PACKAGING & PRICING TIERS -->
   <section>
-    <h2>2. Pricing & Packaging Architecture</h2>
-    <p>A value-based 3-tier pricing ladder built for developer impulse purchase and enterprise expense accounts:</p>
+    <h2>2. Open-Core Pricing & Packaging Architecture</h2>
+    <p>The core TypeScript harness (<code>production-agent-testing-kit</code>) is <strong>free and MIT-licensed</strong> on GitHub and npm. Paid tiers fund deep-dive methodology, domain case packs, walkthroughs, and team workshops:</p>
 
     <div class="grid-3">
       <!-- Tier 1 -->
       <div class="card">
         <div class="card-header">
-          <h3 style="margin-top:0;">Tier 1: The Playbook</h3>
+          <h3 style="margin-top:0;">Tier 1: The Playbook &amp; Templates</h3>
           <div class="price">$39 <span class="price-sub">launch / $49 reg</span></div>
         </div>
-        <p style="font-size:13px; color:var(--slate-600);">For solo builders wanting the core methodology and statistical framework.</p>
+        <p style="font-size:13px; color:var(--slate-600);">For solo builders wanting the methodology, statistical rules, and audit checklists.</p>
         <ul class="check-list">
-          <li>50-Page Practitioner PDF Playbook</li>
-          <li>Statistical Confidence Calculator (HTML & Sheets)</li>
-          <li>Pre-Release Quality Gate Checklist</li>
-          <li>Silent Failure Audit Matrix</li>
-          <li>Adversarial Red-Teaming Rubric</li>
+          <li>Practitioner Playbook (early-access drafts + updates)</li>
+          <li>Interactive Wilson Score Calculator (HTML)</li>
+          <li>10-Point Pre-Flight Checklist (PDF + HTML)</li>
+          <li>Open-source MIT starter-kit quickstart links</li>
         </ul>
       </div>
 
@@ -369,33 +368,30 @@
       <div class="card featured">
         <div class="featured-tag">Most Popular</div>
         <div class="card-header">
-          <h3 style="margin-top:0;">Tier 2: The Complete Starter Kit</h3>
+          <h3 style="margin-top:0;">Tier 2: Accelerator Bundle</h3>
           <div class="price">$79 <span class="price-sub">launch / $99 reg</span></div>
         </div>
-        <p style="font-size:13px; color:var(--slate-600);">For active developers who want plug-and-play code they can drop into CI today.</p>
+        <p style="font-size:13px; color:var(--slate-600);">For active engineers accelerating rollout across production tool-calling agents.</p>
         <ul class="check-list">
           <li><strong>Everything in Tier 1</strong></li>
-          <li>TypeScript Trajectory Eval Harness (Vitest/Jest)</li>
-          <li>Tool Mocking & Multi-Step Trace Assertion Engine</li>
-          <li>1-Click "Failure-to-Test" Ingestion Middleware</li>
-          <li>CI/CD GitHub Actions Recipes (Fast PR vs. Nightly)</li>
-          <li>Ready-Made Library of 40+ Test Cases</li>
+          <li>Curated Domain Case Packs (Support, RAG, Ops)</li>
+          <li>Recorded Architecture &amp; CI Setup Walkthrough</li>
+          <li>Golden CSV &amp; Dual-QA Calibration Templates</li>
         </ul>
       </div>
 
       <!-- Tier 3 -->
       <div class="card">
         <div class="card-header">
-          <h3 style="margin-top:0;">Tier 3: Team / Commercial Bundle</h3>
+          <h3 style="margin-top:0;">Tier 3: Team Advisory Bundle</h3>
           <div class="price">$129 <span class="price-sub">launch / $149 reg</span></div>
         </div>
         <p style="font-size:13px; color:var(--slate-600);">For teams bridging developers with non-technical product managers and QA.</p>
         <ul class="check-list">
-          <li><strong>Everything in Tier 1 & 2</strong></li>
-          <li>Commercial Multi-Seat License</li>
-          <li>PM/QA Collaborative Test Curation Template (CSV/Sheets → TS)</li>
-          <li>Video Walkthrough (45 min): Debugging an Agent Crash</li>
-          <li>Priority Q&A Support via Discord/Email</li>
+          <li><strong>Everything in Tier 1 &amp; 2</strong></li>
+          <li>Async CI Gate &amp; Eval Architecture Review</li>
+          <li>PM/QA Golden Set Governance Guide</li>
+          <li>Priority Email Q&amp;A Support</li>
         </ul>
       </div>
     </div>
@@ -513,12 +509,12 @@
         <div>1. <strong>Idempotency Guard:</strong> Are write tools safe from multi-retries?</div>
         <div>2. <strong>Trajectory Bounds:</strong> Is there a ceiling on max tool steps?</div>
         <div>3. <strong>Silent Failure Check:</strong> Does the agent lie when an API returns 500?</div>
-        <div>4. <strong>Sample Size Rule:</strong> Are tests run $N \ge 3$ times with seed shifts?</div>
+        <div>4. <strong>Sample Size Rule:</strong> Are tests run N &ge; 3 times with seed shifts?</div>
         <div>5. <strong>Schema Contracts:</strong> Are arguments validated with Zod/Pydantic?</div>
         <div>6. <strong>Anchor Non-Regression:</strong> Are sacred business cases protected?</div>
       </div>
       <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--slate-200); font-size: 13px; color: var(--slate-600);">
-        <strong>Bottom CTA:</strong> <em>"Want the complete TypeScript test harness and CI recipes to automate these 10 checks? Get the Production Agent Testing Kit [Gumroad Link]."</em>
+        <strong>Bottom CTA:</strong> <em>"Automate all 10 checks with the MIT-licensed <code>production-agent-testing-kit</code> on GitHub, or grab the Playbook &amp; Accelerator Bundle at <a href="https://drinupages.gumroad.com/l/agent-testing-kit">drinupages.gumroad.com/l/agent-testing-kit</a>."</em>
       </div>
     </div>
   </section>

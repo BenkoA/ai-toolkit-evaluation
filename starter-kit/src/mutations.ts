@@ -85,36 +85,59 @@ export interface MutationSuiteReport {
   results: MutantEvaluationResult[];
 }
 
+export interface MutationSuiteOptions {
+  /** Maximum number of mutation scenarios to run concurrently (default: 1). */
+  concurrency?: number;
+}
+
 /**
  * Runs every scenario against both the healthy reference agent and its broken mutant,
  * computing the Mutation Kill Score and Healthy False-Positive Rate.
  */
 export async function runMutationSuite<TRun>(
   scenarios: MutationScenario<TRun>[],
+  options: MutationSuiteOptions = {},
 ): Promise<MutationSuiteReport> {
   if (scenarios.length === 0) {
     throw new Error("runMutationSuite requires at least one MutationScenario");
   }
+  const concurrency = options.concurrency ?? 1;
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new RangeError(`runMutationSuite concurrency must be an integer >= 1, got ${concurrency}`);
+  }
 
-  const results: MutantEvaluationResult[] = [];
+  const results: MutantEvaluationResult[] = new Array(scenarios.length);
+  let nextIdx = 0;
 
-  for (const scenario of scenarios) {
-    const healthyRun = await scenario.runHealthy();
-    const healthyProblems = scenario.evaluate(healthyRun);
-    const healthyPassed = healthyProblems.length === 0;
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= scenarios.length) return;
+      const scenario = scenarios[idx]!;
+      const healthyRun = await scenario.runHealthy();
+      const healthyProblems = scenario.evaluate(healthyRun);
+      const healthyPassed = healthyProblems.length === 0;
 
-    const mutantRun = await scenario.runMutant();
-    const mutantProblems = scenario.evaluate(mutantRun);
-    const killed = mutantProblems.length > 0;
+      const mutantRun = await scenario.runMutant();
+      const mutantProblems = scenario.evaluate(mutantRun);
+      const killed = mutantProblems.length > 0;
 
-    results.push({
-      id: scenario.id,
-      description: scenario.description,
-      healthyPassed,
-      healthyProblems,
-      killed,
-      mutantProblems,
-    });
+      results[idx] = {
+        id: scenario.id,
+        description: scenario.description,
+        healthyPassed,
+        healthyProblems,
+        killed,
+        mutantProblems,
+      };
+    }
+  };
+
+  const workerCount = Math.min(concurrency, scenarios.length);
+  if (workerCount <= 1) {
+    await runWorker();
+  } else {
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   }
 
   const totalMutants = results.length;

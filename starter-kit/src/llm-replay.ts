@@ -2,10 +2,10 @@
 // Enables $0 deterministic PR CI while recording live model responses on demand.
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { canonicalize } from './guardrails.js';
 import type { TraceRecorder } from './harness.js';
+import { fetchWithRetry, readErrorBodySnippet, writeFileAtomicSync } from './internal-io.js';
 import { redactValue } from './pipeline.js';
 import type { FinishReason } from './schemas.js';
 
@@ -94,7 +94,9 @@ export const DEFAULT_MODEL_PRICING: Record<string, ModelPricing> = {
   'gpt-4o-mini': { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6, cachedInputPerMillionUsd: 0.075 },
   'gpt-4.1': { inputPerMillionUsd: 2.0, outputPerMillionUsd: 8.0, cachedInputPerMillionUsd: 0.5 },
   'gpt-4.1-mini': { inputPerMillionUsd: 0.4, outputPerMillionUsd: 1.6, cachedInputPerMillionUsd: 0.1 },
+  'o3': { inputPerMillionUsd: 2.0, outputPerMillionUsd: 8.0, cachedInputPerMillionUsd: 0.5 },
   'o3-mini': { inputPerMillionUsd: 1.1, outputPerMillionUsd: 4.4, cachedInputPerMillionUsd: 0.55 },
+  'o4-mini': { inputPerMillionUsd: 1.1, outputPerMillionUsd: 4.4, cachedInputPerMillionUsd: 0.275 },
   'claude-sonnet-4-5': { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0, cachedInputPerMillionUsd: 0.3 },
   'claude-haiku-4-5': { inputPerMillionUsd: 0.8, outputPerMillionUsd: 4.0, cachedInputPerMillionUsd: 0.08 },
   'claude-3-5-sonnet': { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0, cachedInputPerMillionUsd: 0.3 },
@@ -281,14 +283,13 @@ export class LlmCassette {
 
   saveToFile(filePath = this.filePath): void {
     if (!filePath) throw new Error('No filePath configured for LlmCassette.saveToFile().');
-    mkdirSync(dirname(filePath), { recursive: true });
     const sortedEntries: Record<string, LlmCassetteEntry> = {};
     for (const key of [...this.entries.keys()].sort()) {
       const item = this.entries.get(key);
       if (item) sortedEntries[key] = item;
     }
     const payload: LlmCassetteFile = { schemaVersion: 1, entries: sortedEntries };
-    writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    writeFileAtomicSync(filePath, `${JSON.stringify(payload, null, 2)}\n`);
   }
 
   seed(req: LlmRequest, response: LlmResponse, opts?: { source?: LlmEntrySource }): string {
@@ -416,6 +417,13 @@ export interface ProviderAdapterOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   headers?: Record<string, string>;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+}
+
+function isOpenAiReasoningModel(model: string): boolean {
+  return /^o[134](-|$)/i.test(model) || /^gpt-5/i.test(model);
 }
 
 function isToolDefinition(value: unknown): value is LlmToolDefinition {
@@ -451,15 +459,22 @@ function stripTrailingSlash(url: string): string {
  * assistant `tool_calls`, and `tool` result messages.
  */
 export function createOpenAiAgentTransport(opts: ProviderAdapterOptions = {}): LlmTransport {
+  const hasCustomBaseUrl = typeof opts.baseUrl === 'string' && opts.baseUrl.trim().length > 0;
   const baseUrl = stripTrailingSlash(opts.baseUrl ?? 'https://api.openai.com/v1');
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+  const retryOpts = {
+    timeoutMs: opts.timeoutMs,
+    maxRetries: opts.maxRetries ?? (opts.fetchImpl ? 0 : 2),
+    retryBaseDelayMs: opts.retryBaseDelayMs,
+  };
 
   return async (req: LlmRequest): Promise<LlmResponse> => {
     const apiKey = opts.apiKey ?? process.env.OPENAI_API_KEY;
-    if (!apiKey) {
+    if (!apiKey && !hasCustomBaseUrl) {
       throw new Error('OpenAI transport requires opts.apiKey or OPENAI_API_KEY environment variable.');
     }
     const model = normalizeModelId(req.model || opts.model || 'gpt-4.1-mini');
+    const isReasoning = isOpenAiReasoningModel(model);
     const started = performance.now();
 
     const messages: Array<Record<string, unknown>> = [];
@@ -516,25 +531,34 @@ export function createOpenAiAgentTransport(opts: ProviderAdapterOptions = {}): L
       model,
       messages,
       ...(tools ? { tools } : {}),
-      ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-      ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
+      ...(!isReasoning && req.temperature !== undefined ? { temperature: req.temperature } : {}),
+      ...(req.maxTokens !== undefined
+        ? isReasoning
+          ? { max_completion_tokens: req.maxTokens }
+          : { max_tokens: req.maxTokens }
+        : {}),
       ...(req.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}),
       ...(req.extraParams ?? {}),
     };
 
-    const res = await fetchFn(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${apiKey}`,
-        ...(opts.headers ?? {}),
+    const res = await fetchWithRetry(
+      fetchFn,
+      `${baseUrl}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+          ...(opts.headers ?? {}),
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
+      retryOpts,
+    );
 
     if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      throw new Error(`OpenAI /chat/completions HTTP ${res.status}: ${errBody.slice(0, 300)}`);
+      const errBody = await readErrorBodySnippet(res, 300);
+      throw new Error(`OpenAI /chat/completions HTTP ${res.status}: ${errBody}`);
     }
 
     const data = (await res.json()) as {
@@ -604,6 +628,11 @@ export function createOpenAiAgentTransport(opts: ProviderAdapterOptions = {}): L
 export function createAnthropicAgentTransport(opts: ProviderAdapterOptions = {}): LlmTransport {
   const baseUrl = stripTrailingSlash(opts.baseUrl ?? 'https://api.anthropic.com/v1');
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+  const retryOpts = {
+    timeoutMs: opts.timeoutMs,
+    maxRetries: opts.maxRetries ?? (opts.fetchImpl ? 0 : 2),
+    retryBaseDelayMs: opts.retryBaseDelayMs,
+  };
 
   return async (req: LlmRequest): Promise<LlmResponse> => {
     const apiKey = opts.apiKey ?? process.env.ANTHROPIC_API_KEY;
@@ -683,20 +712,25 @@ export function createAnthropicAgentTransport(opts: ProviderAdapterOptions = {})
       ...(req.extraParams ?? {}),
     };
 
-    const res = await fetchFn(`${baseUrl}/messages`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        ...(opts.headers ?? {}),
+    const res = await fetchWithRetry(
+      fetchFn,
+      `${baseUrl}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+          ...(opts.headers ?? {}),
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
+      retryOpts,
+    );
 
     if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      throw new Error(`Anthropic /messages HTTP ${res.status}: ${errBody.slice(0, 300)}`);
+      const errBody = await readErrorBodySnippet(res, 300);
+      throw new Error(`Anthropic /messages HTTP ${res.status}: ${errBody}`);
     }
 
     const data = (await res.json()) as {
@@ -771,6 +805,11 @@ export function createAnthropicAgentTransport(opts: ProviderAdapterOptions = {})
 export function createGeminiAgentTransport(opts: ProviderAdapterOptions = {}): LlmTransport {
   const baseUrl = stripTrailingSlash(opts.baseUrl ?? 'https://generativelanguage.googleapis.com/v1beta');
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+  const retryOpts = {
+    timeoutMs: opts.timeoutMs,
+    maxRetries: opts.maxRetries ?? (opts.fetchImpl ? 0 : 2),
+    retryBaseDelayMs: opts.retryBaseDelayMs,
+  };
 
   return async (req: LlmRequest): Promise<LlmResponse> => {
     const apiKey = resolveGeminiApiKey(opts.apiKey);
@@ -870,19 +909,24 @@ export function createGeminiAgentTransport(opts: ProviderAdapterOptions = {}): L
       ...(req.extraParams ?? {}),
     };
 
-    const res = await fetchFn(`${baseUrl}/models/${encodeURIComponent(modelId)}:generateContent`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-goog-api-key': apiKey,
-        ...(opts.headers ?? {}),
+    const res = await fetchWithRetry(
+      fetchFn,
+      `${baseUrl}/models/${encodeURIComponent(modelId)}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
+          ...(opts.headers ?? {}),
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
+      retryOpts,
+    );
 
     if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      throw new Error(`Gemini :generateContent HTTP ${res.status} (${modelId}): ${errBody.slice(0, 300)}`);
+      const errBody = await readErrorBodySnippet(res, 300);
+      throw new Error(`Gemini :generateContent HTTP ${res.status} (${modelId}): ${errBody}`);
     }
 
     const data = (await res.json()) as {
@@ -903,6 +947,7 @@ export function createGeminiAgentTransport(opts: ProviderAdapterOptions = {}): L
       usageMetadata?: {
         promptTokenCount?: number;
         candidatesTokenCount?: number;
+        thoughtsTokenCount?: number;
         cachedContentTokenCount?: number;
       };
     };
@@ -949,7 +994,9 @@ export function createGeminiAgentTransport(opts: ProviderAdapterOptions = {}): L
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
       usage: {
         inputTokens: data.usageMetadata?.promptTokenCount ?? 0,
-        outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,
+        outputTokens:
+          (data.usageMetadata?.candidatesTokenCount ?? 0) +
+          (data.usageMetadata?.thoughtsTokenCount ?? 0),
         ...(data.usageMetadata?.cachedContentTokenCount !== undefined
           ? { cachedInputTokens: data.usageMetadata.cachedContentTokenCount }
           : {}),

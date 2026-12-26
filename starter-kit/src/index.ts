@@ -71,3 +71,14 @@ export {
   draftCaseFromTrace,
   type PiiFinding,
 } from './pipeline.js';
+
+export {
+  getUnfiredFaults,
+  createOpenAiAgentsRunHooks,
+  createLangChainCallbackHandler,
+} from './framework-wrappers.js';
+
+export {
+  pushOtelReport,
+  pushLangfuseReport,
+} from './adapters.js';

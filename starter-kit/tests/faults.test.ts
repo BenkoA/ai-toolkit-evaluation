@@ -322,4 +322,44 @@ test("every fault kind has a contract (the list below must cover FaultKind)", ()
     expect(classifyToolResult(new Set())).toBe("empty");
     expect(classifyToolResult(new Set(["v"]))).toBe("ok");
     expect(classifyToolResult({ data: { items: [], meta: { rows: [] } } })).toBe("empty");
+    expect(classifyToolResult("   \t\n ")).toBe("empty");
+    expect(
+      classifyToolResult({ ok: true, status: 200, statusCode: 200, items: [], total: 0, hasMore: false }),
+    ).toBe("empty");
+    expect(classifyToolResult({ status: "ok", results: [], count: 0, page: 0 })).toBe("empty");
+    expect(classifyToolResult({ ok: true, status: 200, items: [{ id: 1 }] })).toBe("ok");
+    expect(classifyToolResult({ items: [], error: "db down" })).toBe("ok");
+
+    // RuntimeFaultSpec: whenArgs and delayMs
+    const t0 = Date.now();
+    const conditionalBox = withFaults(
+      { lookup: async (args: { id: string }) => ({ id: args.id }) },
+      [
+        {
+          tool: "lookup",
+          kind: "fail_before_commit",
+          onCall: 2,
+          whenArgs: (a) => (a as { id?: string })?.id === "bad",
+          delayMs: 25,
+        },
+      ],
+    );
+    expect(await conditionalBox.tools.lookup({ id: "good" })).toEqual({ id: "good" });
+    await expect(conditionalBox.tools.lookup({ id: "bad" })).rejects.toThrow(FaultError);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(20);
+    expect(conditionalBox.unfired()).toEqual([]);
+
+    const skippedBox = withFaults(
+      { lookup: async (args: { id: string }) => ({ id: args.id }) },
+      [
+        {
+          tool: "lookup",
+          kind: "fail_before_commit",
+          onCall: 1,
+          whenArgs: (a) => (a as { id?: string })?.id === "bad",
+        },
+      ],
+    );
+    expect(await skippedBox.tools.lookup({ id: "good" })).toEqual({ id: "good" });
+    expect(skippedBox.unfired()).toHaveLength(1);
   });

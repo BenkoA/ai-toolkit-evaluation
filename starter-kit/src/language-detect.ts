@@ -14,10 +14,12 @@ export type LanguageCode =
   | 'sv'
   | 'tr'
   | 'ru'
+  | 'uk'
   | 'zh'
   | 'ja'
   | 'ko'
   | 'ar'
+  | 'fa'
   | 'hi'
   | (string & {});
 
@@ -107,7 +109,7 @@ const LATIN_PROFILES: readonly LatinLanguageProfile[] = [
     stopwords: new Set([
       'el', 'la', 'los', 'las', 'del', 'por', 'para', 'con', 'una', 'uno', 'sus',
       'su', 'pero', 'como', 'más', 'mas', 'este', 'esta', 'estos', 'estas', 'ese',
-      ' sido', 'sido', 'hemos', 'está', 'esta', 'están', 'son', 'fue', 'será',
+      'sido', 'hemos', 'está', 'están', 'son', 'fue', 'será',
       'dentro', 'sobre', 'entre', 'desde', 'hasta', 'sin', 'muy', 'también',
       'porque', 'cuando', 'donde', 'nuestro', 'nuestra', 'usted', 'favor',
     ]),
@@ -334,8 +336,14 @@ export function detectLanguage(text: string): LanguageDetectionResult {
     nonLatinScores.zh = han;
   }
   if (hangul > 0) nonLatinScores.ko = hangul;
-  if (cyrillic > 0) nonLatinScores.ru = cyrillic;
-  if (arabic > 0) nonLatinScores.ar = arabic;
+  if (cyrillic > 0) {
+    const isUkrainian = /[їєґі]/iu.test(cleaned);
+    nonLatinScores[isUkrainian ? 'uk' : 'ru'] = cyrillic;
+  }
+  if (arabic > 0) {
+    const isPersian = /[پچژگ]/u.test(cleaned);
+    nonLatinScores[isPersian ? 'fa' : 'ar'] = arabic;
+  }
   if (devanagari > 0) nonLatinScores.hi = devanagari;
 
   const nonLatinTotal = kana + han + hangul + cyrillic + arabic + devanagari;

@@ -797,4 +797,68 @@ describe('Report Overfit, Attribution Surfacing, Validation & PII Invariants (sr
     expect(emptyHtml).toContain('No historical runs recorded yet');
     expect(emptyHtml).toContain('No flaky cases detected');
   });
+
+  it('sanitizes unsafe href schemes, redacts JWT/PEM secrets, ignores benign pagination keys, and validates shipped fixtures', async () => {
+    const { sanitizeHref } = await import('../src/report-renderers.js');
+    const { SENSITIVE_KEYS } = await import('../src/pipeline.js');
+
+    expect(sanitizeHref('javascript:alert(1)')).toBe('#');
+    expect(sanitizeHref('  JaVa\tScRiPt:alert(1)')).toBe('#');
+    expect(sanitizeHref('data:text/html,<script>alert(1)</script>')).toBe('#');
+    expect(sanitizeHref('vbscript:msgbox(1)')).toBe('#');
+    expect(sanitizeHref('./qa.html')).toBe('./qa.html');
+    expect(sanitizeHref('../tools/calc.html')).toBe('../tools/calc.html');
+    expect(sanitizeHref('/reports/index.html')).toBe('/reports/index.html');
+    expect(sanitizeHref('#section')).toBe('#section');
+    expect(sanitizeHref('https://example.com/report')).toBe('https://example.com/report');
+
+    const fakeJwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+    const fakePem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----';
+    const redacted = redactValue({
+      authHeader: fakeJwt,
+      cert: fakePem,
+      nextPageToken: 'page-2',
+      pageToken: 'tok-p',
+      continuationToken: 'cont-1',
+      maxToken: 100,
+      maxTokens: 200,
+      promptTokens: 50,
+      completionTokens: 25,
+    });
+    expect(redacted.authHeader).toBe('<JWT_1>');
+    expect(redacted.cert).toBe('<PEM_KEY_1>');
+    expect(redacted.nextPageToken).toBe('page-2');
+    expect(redacted.pageToken).toBe('tok-p');
+    expect(redacted.continuationToken).toBe('cont-1');
+    expect(redacted.maxToken).toBe(100);
+    expect(redacted.maxTokens).toBe(200);
+    expect(redacted.promptTokens).toBe(50);
+    expect(redacted.completionTokens).toBe(25);
+    expect(SENSITIVE_KEYS.test('nextPageToken')).toBe(false);
+    expect(SENSITIVE_KEYS.test('sessionToken')).toBe(true);
+
+    // Shipped fixtures conform to validators and required schema keys
+    const kitRoot = resolve(fileURLToPath(import.meta.url), '../..');
+    const regPath = resolve(kitRoot, 'test_cases/regression_silent_empty_200.json');
+    const reg = JSON.parse(readFileSync(regPath, 'utf8'));
+    expect(schemasPkg.validateTrace(reg)).toEqual([]);
+    expect(reg.events[0]).not.toHaveProperty('turn');
+    expect(reg.events[1]).toHaveProperty('durationMs', 12);
+    expect(reg.events[1]).not.toHaveProperty('latencyMs');
+    expect(reg.events[1]).not.toHaveProperty('intentKey');
+    expect(reg.events[2]).toHaveProperty('requestedToolCallIds', []);
+    expect(reg.events[2]).not.toHaveProperty('step');
+
+    const exPath = resolve(kitRoot, 'test_cases/examples/refund-timeout-001.testcase.json');
+    const ex = JSON.parse(readFileSync(exPath, 'utf8'));
+    expect(schemasPkg.validateTestCase(ex)).toEqual([]);
+    expect(ex.provenance.reviewedBy).toBeTruthy();
+    expect(ex.provenance.expectedBy).toBeTruthy();
+
+    const frozenPath = resolve(kitRoot, 'test_cases/mutations/external_broken_agents.frozen.json');
+    const frozen = JSON.parse(readFileSync(frozenPath, 'utf8'));
+    for (const m of frozen.mutants) {
+      expect(schemasPkg.validateTestCase(m.testCase)).toEqual([]);
+    }
+  });
 });

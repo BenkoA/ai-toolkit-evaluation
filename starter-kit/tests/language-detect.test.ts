@@ -61,4 +61,11 @@ describe('Language Detection (src/language-detect.ts)', () => {
     expect(sd([2, 4, 4, 4, 5, 5, 7, 9])).toBeCloseTo(2.1380899, 5);
     expect(() => sd([42])).toThrow(RangeError);
   });
+
+  it('disambiguates Ukrainian from Russian and Persian from Arabic', () => {
+    expect(detectLanguage('Дякуємо, ваше замовлення успішно оброблено та повернуто.').detected).toBe('uk');
+    expect(detectLanguage('Спасибо, ваш заказ успешно обработан и возвращен.').detected).toBe('ru');
+    expect(detectLanguage('سفارش شما با موفقیت پردازش شد و مبلغ بازگشت داده می‌شود.').detected).toBe('fa');
+    expect(detectLanguage('تم استرداد المبلغ إلى حسابك بنجاح خلال أيام عمل.').detected).toBe('ar');
+  });
 });

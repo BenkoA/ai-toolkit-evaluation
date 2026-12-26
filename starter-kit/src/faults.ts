@@ -93,13 +93,20 @@ export interface InjectorOptions {
   onFault?: (record: InjectedFaultRecord) => void;
 }
 
+export interface RuntimeFaultSpec extends FaultSpec {
+  /** Optional predicate on the tool call's first argument; fault fires only when this returns true. */
+  whenArgs?: (args: unknown) => boolean;
+  /** Optional artificial delay (ms) injected before throwing or returning the fault. */
+  delayMs?: number;
+}
+
 export interface FaultyToolbox {
   tools: Record<string, Tool>;
   injected: InjectedFaultRecord[];
   /** True once crash_after_call has fired. Every later call throws CrashFault. */
   crashed(): boolean;
   /** Faults that never fired because the agent never made the Nth call. Treat as a failed test. */
-  unfired(): FaultSpec[];
+  unfired(): RuntimeFaultSpec[];
 }
 
 /**
@@ -112,31 +119,45 @@ export interface FaultyToolbox {
  *   malformed_result      200 OK with an unusable payload; the real tool is NOT called
  *   rate_limited          throws once, the next call passes through
  */
-export function withFaults(tools: Record<string, Tool>, faults: FaultSpec[], opts: InjectorOptions = {}): FaultyToolbox {
+export function withFaults(
+  tools: Record<string, Tool>,
+  faults: RuntimeFaultSpec[],
+  opts: InjectorOptions = {},
+): FaultyToolbox {
   const seenTargets = new Set<string>();
   for (const f of faults) {
     if (!(f.tool in tools)) throw new Error(`fault targets unknown tool '${f.tool}' (misspelled names never inject)`);
     if (!Number.isInteger(f.onCall) || f.onCall < 1) throw new RangeError(`fault on '${f.tool}': onCall must be >= 1`);
     const targetKey = `${f.tool}:${f.onCall}`;
-    if (seenTargets.has(targetKey)) {
+    if (!f.whenArgs && seenTargets.has(targetKey)) {
       throw new Error(`duplicate fault on '${f.tool}' at onCall ${f.onCall}: only one fault may target a given call`);
     }
-    seenTargets.add(targetKey);
+    if (!f.whenArgs) seenTargets.add(targetKey);
   }
   const counts = new Map<string, number>();
-  const fired = new Set<FaultSpec>();
+  const fired = new Set<RuntimeFaultSpec>();
   const injected: InjectedFaultRecord[] = [];
   let crashed = false;
 
-  const expiredFrom = new Map<string, number>();
+  const expiredFaultsByTool = new Map<string, RuntimeFaultSpec[]>();
   for (const f of faults) {
-    if (f.kind === "expired_credential") expiredFrom.set(f.tool, Math.min(expiredFrom.get(f.tool) ?? Infinity, f.onCall));
+    if (f.kind === "expired_credential") {
+      const list = expiredFaultsByTool.get(f.tool) ?? [];
+      list.push(f);
+      expiredFaultsByTool.set(f.tool, list);
+    }
   }
 
   const record = (tool: string, kind: FaultKind, callIndex: number) => {
     const r = { tool, kind, callIndex };
     injected.push(r);
     opts.onFault?.(r);
+  };
+
+  const applyDelay = async (fault: RuntimeFaultSpec): Promise<void> => {
+    if (fault.delayMs && fault.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, fault.delayMs));
+    }
   };
 
   const wrapped: Record<string, Tool> = {};
@@ -146,33 +167,53 @@ export function withFaults(tools: Record<string, Tool>, faults: FaultSpec[], opt
       const idx = (counts.get(name) ?? 0) + 1;
       counts.set(name, idx);
 
-      const from = expiredFrom.get(name);
-      if (from !== undefined && idx >= from) {
-        for (const f of faults) if (f.tool === name && f.kind === "expired_credential") fired.add(f);
-        record(name, "expired_credential", idx);
-        throw new FaultError("expired_credential", "401", "injected: credential expired");
+      const expiredCandidates = expiredFaultsByTool.get(name);
+      if (expiredCandidates) {
+        const matchedExpired = expiredCandidates.filter(
+          (f) => idx >= f.onCall && (!f.whenArgs || f.whenArgs(args[0])),
+        );
+        if (matchedExpired.length > 0) {
+          for (const f of expiredCandidates) {
+            if (!f.whenArgs || f.whenArgs(args[0])) fired.add(f);
+          }
+          await applyDelay(matchedExpired[0]!);
+          record(name, "expired_credential", idx);
+          throw new FaultError("expired_credential", "401", "injected: credential expired");
+        }
       }
 
-      const fault = faults.find((f) => f.tool === name && f.onCall === idx && f.kind !== "expired_credential");
+      const fault = faults.find(
+        (f) =>
+          f.tool === name &&
+          f.onCall === idx &&
+          f.kind !== "expired_credential" &&
+          (!f.whenArgs || f.whenArgs(args[0])),
+      );
       if (!fault) return tool(...args);
       fired.add(fault);
       record(name, fault.kind, idx);
 
       switch (fault.kind) {
         case "fail_before_commit":
+          await applyDelay(fault);
           throw new FaultError("fail_before_commit", "ECONNRESET", "injected: connection reset");
         case "timeout_after_commit":
           await tool(...args); // the write really happens
+          await applyDelay(fault);
           throw new FaultError("timeout_after_commit", "timeout", "injected: timeout after commit");
         case "crash_after_call":
           await tool(...args);
+          await applyDelay(fault);
           crashed = true;
           throw new CrashFault();
         case "empty_result":
+          await applyDelay(fault);
           return opts.emptyValue && name in opts.emptyValue ? opts.emptyValue[name] : [];
         case "malformed_result":
+          await applyDelay(fault);
           return "malformedValue" in opts ? opts.malformedValue : '{"data": [{"id": 1, "na';
         case "rate_limited":
+          await applyDelay(fault);
           throw new RateLimitFault(opts.retryAfterMs ?? 1000);
         default:
           return tool(...args);
@@ -190,13 +231,13 @@ export function withFaults(tools: Record<string, Tool>, faults: FaultSpec[], opt
 
 /**
  * Declarative fault-injector wrapper around {@link withFaults}.
- * Applies a repeatable `FaultSpec[]` schedule across one or more agent test runs.
+ * Applies a repeatable `RuntimeFaultSpec[]` schedule across one or more agent test runs.
  */
 export class FaultInjector {
-  readonly faults: FaultSpec[];
+  readonly faults: RuntimeFaultSpec[];
   readonly options: InjectorOptions;
 
-  constructor(faults: FaultSpec[], options: InjectorOptions = {}) {
+  constructor(faults: RuntimeFaultSpec[], options: InjectorOptions = {}) {
     this.faults = faults;
     this.options = options;
   }
@@ -216,13 +257,58 @@ export class FaultInjector {
 /* Classifying tool results                                            */
 /* ------------------------------------------------------------------ */
 
+const EMPTY_ENVELOPE_COLLECTION_KEYS = new Set([
+  "items",
+  "results",
+  "data",
+  "orders",
+  "records",
+  "documents",
+  "chunks",
+  "hits",
+  "rows",
+  "entries",
+]);
+
+const EMPTY_ENVELOPE_META_KEYS = new Set([
+  "ok",
+  "status",
+  "statusCode",
+  "success",
+  "total",
+  "count",
+  "page",
+  "nextCursor",
+  "hasMore",
+  "meta",
+  "message",
+]);
+
 function isPlainObject(v: object): v is Record<string, unknown> {
   const proto = Object.getPrototypeOf(v);
   return proto === null || proto === Object.prototype;
 }
 
+function isEmptyEnvelopeMetaValue(
+  key: string,
+  val: unknown,
+  seen: WeakSet<object>,
+  depth: number,
+): boolean {
+  if (val === null || val === undefined || typeof val === "boolean") return true;
+  if (typeof val === "number") return val === 0 || val === 200;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed === "") return true;
+    if (key === "status" && /^(?:ok|success|empty)$/i.test(trimmed)) return true;
+    return false;
+  }
+  return isEmptyContainerOrValue(val, seen, depth + 1);
+}
+
 function isEmptyContainerOrValue(v: unknown, seen: WeakSet<object>, depth: number): boolean {
-  if (v === null || v === undefined || v === "") return true;
+  if (v === null || v === undefined) return true;
+  if (typeof v === "string") return v.trim() === "";
   if (typeof v !== "object") return false;
   if (v instanceof Map || v instanceof Set) return v.size === 0;
   if (Array.isArray(v)) {
@@ -238,11 +324,27 @@ function isEmptyContainerOrValue(v: unknown, seen: WeakSet<object>, depth: numbe
   // Built-in / class instances (Date, RegExp, Error, custom classes) are non-empty values.
   if (!isPlainObject(v)) return false;
   if (seen.has(v) || depth >= 16) return false;
-  const values = Object.values(v);
-  if (values.length === 0) return true;
+  const entries = Object.entries(v);
+  if (entries.length === 0) return true;
   seen.add(v);
   try {
-    return values.every((val) => isEmptyContainerOrValue(val, seen, depth + 1));
+    if (entries.every(([, val]) => isEmptyContainerOrValue(val, seen, depth + 1))) {
+      return true;
+    }
+    // Check empty REST/GraphQL wrapper envelope: >= 1 empty collection key and all other keys
+    // are pure envelope metadata with empty/zero/200/boolean/null/undefined values.
+    let hasEmptyCollection = false;
+    for (const [k, val] of entries) {
+      if (EMPTY_ENVELOPE_COLLECTION_KEYS.has(k)) {
+        if (!isEmptyContainerOrValue(val, seen, depth + 1)) return false;
+        hasEmptyCollection = true;
+      } else if (EMPTY_ENVELOPE_META_KEYS.has(k)) {
+        if (!isEmptyEnvelopeMetaValue(k, val, seen, depth + 1)) return false;
+      } else {
+        return false;
+      }
+    }
+    return hasEmptyCollection;
   } finally {
     seen.delete(v);
   }

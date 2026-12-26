@@ -3,6 +3,9 @@ import { CrashFault, FaultError, FaultInjector } from "../src/faults.js";
 import {
   McpToolError,
   createAgentSdkHooks,
+  createLangChainCallbackHandler,
+  createOpenAiAgentsRunHooks,
+  getUnfiredFaults,
   instrumentVercelAiTools,
   normalizeFinishReason,
   recordVercelAiSteps,
@@ -554,5 +557,102 @@ describe("OpenAI Agents SDK / LangGraph lifecycle hooks", () => {
     expect(toolEvents).toHaveLength(2);
     expect(toolEvents[0]).toMatchObject({ tool: "charge", status: "unknown", injectedFault: "crash_after_call" });
     expect(toolEvents[1]).toMatchObject({ tool: "read_status", status: "unknown" });
+  });
+
+  it("tracks unfired faults via WeakMap registry and hooks, and estimates Vercel AI step cost/latency", async () => {
+    const recorder = makeRecorder("t-unfired", "run-unfired");
+    const faults = new FaultInjector([
+      { tool: "lookup", kind: "empty_result", onCall: 1 },
+      { tool: "charge", kind: "timeout_after_commit", onCall: 1 },
+    ]);
+
+    const wrapped = instrumentVercelAiTools(
+      {
+        lookup: { execute: async () => [{ id: 1 }] },
+        charge: { execute: async () => ({ ok: true }) },
+      },
+      recorder,
+      { faults, writeTools: ["charge"] },
+    );
+
+    expect(getUnfiredFaults(wrapped)).toHaveLength(2);
+    await wrapped.lookup.execute();
+    expect(getUnfiredFaults(wrapped)).toEqual([
+      { tool: "charge", kind: "timeout_after_commit", onCall: 1 },
+    ]);
+
+    const hooks = createAgentSdkHooks(recorder, { faults });
+    expect(hooks.unfiredFaults()).toHaveLength(2);
+    expect(getUnfiredFaults(hooks)).toHaveLength(2);
+
+    recordVercelAiSteps(
+      [
+        {
+          text: "done",
+          finishReason: "stop",
+          modelId: "gpt-4o",
+          latencyMs: 321,
+          usage: { inputTokens: 1000, outputTokens: 500 },
+        },
+      ],
+      recorder,
+    );
+    const trace = recorder.build({ status: "completed", finalText: "done" });
+    const modelEv = trace.events.find((e): e is ModelTurnEvent => e.type === "model_turn")!;
+    expect(modelEv.latencyMs).toBe(321);
+    expect(modelEv.costUsd).toBeGreaterThan(0);
+  });
+
+  it("records @openai/agents RunHooks and LangChain callback handler events", async () => {
+    const oaRecorder = makeRecorder("t-oa-hooks", "run-oa");
+    const oaHooks = createOpenAiAgentsRunHooks(oaRecorder, {
+      runId: "run-oa",
+      writeTools: ["refund"],
+      defaultModel: "gpt-4o-mini",
+    });
+    oaHooks.onAgentStart({}, { name: "support" });
+    oaHooks.onLLMStart({}, { model: "gpt-4o-mini" }, "sys", []);
+    oaHooks.onLLMEnd({}, { model: "gpt-4o-mini" }, {
+      model: "gpt-4o-mini",
+      output: [{ type: "function_call", call_id: "fc_1" }, { content: [{ type: "output_text", text: "calling refund" }] }],
+      usage: { input_tokens: 100, output_tokens: 25 },
+    });
+    oaHooks.onToolStart({}, { name: "support" }, { name: "refund" }, { toolCall: { callId: "fc_1", arguments: '{"orderId":"ORD-9"}' } });
+    await oaHooks.onToolEnd({}, { name: "support" }, { name: "refund" }, { refunded: true }, { toolCall: { callId: "fc_1" } });
+    oaHooks.onAgentEnd({}, { name: "support" }, "done");
+
+    const oaTrace = oaRecorder.build({ status: "completed", finalText: "done" });
+    expect(validateTrace(oaTrace)).toEqual([]);
+    const oaTool = oaTrace.events.find((e): e is ToolCallEvent => e.type === "tool_call")!;
+    expect(oaTool).toMatchObject({ tool: "refund", sideEffect: "write", status: "ok", args: { orderId: "ORD-9" } });
+    const oaModel = oaTrace.events.find((e): e is ModelTurnEvent => e.type === "model_turn")!;
+    expect(oaModel).toMatchObject({ outputText: "calling refund", finishReason: "tool_use", requestedToolCallIds: ["fc_1"] });
+    expect(oaModel.costUsd).toBeGreaterThan(0);
+
+    const lcRecorder = makeRecorder("t-lc-hooks", "run-lc");
+    const lcHandler = createLangChainCallbackHandler(lcRecorder, {
+      runId: "run-lc",
+      writeTools: ["update_ticket"],
+      defaultModel: "gpt-4o-mini",
+    });
+    lcHandler.handleLLMStart({ name: "gpt-4o-mini" }, ["hi"], "llm-1");
+    lcHandler.handleLLMEnd(
+      {
+        generations: [[{ text: "Working on it", generationInfo: { finish_reason: "stop" } }]],
+        llmOutput: { model_name: "gpt-4o-mini", tokenUsage: { promptTokens: 50, completionTokens: 20 } },
+      },
+      "llm-1",
+    );
+    lcHandler.handleToolStart({ name: "lookup" }, '{"id":"1"}', "tool-1");
+    await lcHandler.handleToolEnd([], "tool-1");
+    lcHandler.handleToolStart({ name: "update_ticket" }, '{"id":"1"}', "tool-2");
+    await lcHandler.handleToolError(new Error("boom"), "tool-2");
+
+    const lcTrace = lcRecorder.build({ status: "crashed", finalText: "" });
+    expect(validateTrace(lcTrace)).toEqual([]);
+    const lcTools = lcTrace.events.filter((e): e is ToolCallEvent => e.type === "tool_call");
+    expect(lcTools[0]).toMatchObject({ tool: "lookup", status: "empty" });
+    expect(lcTools[1]).toMatchObject({ tool: "update_ticket", sideEffect: "write", status: "error" });
+    expect(lcHandler.unfiredFaults()).toEqual([]);
   });
 });

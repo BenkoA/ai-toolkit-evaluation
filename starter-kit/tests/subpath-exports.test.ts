@@ -115,7 +115,7 @@ describe('Package Subpath Exports', () => {
   it('verifies every types/import/default target in package.json exports exists in dist/', () => {
     const pkgPath = resolve(import.meta.dirname, '../package.json');
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
-      exports: Record<string, Record<string, string>>;
+      exports: Record<string, string | Record<string, string>>;
       bin?: Record<string, string>;
     };
     const expectedSubpaths = [
@@ -126,12 +126,18 @@ describe('Package Subpath Exports', () => {
       './grading',
       './integrations',
       './ci',
+      './package.json',
     ];
     expect(Object.keys(pkg.exports)).toEqual(expectedSubpaths);
     expect(pkg.bin?.['agent-eval']).toBe('./dist/cli.js');
     expect(existsSync(resolve(import.meta.dirname, '../dist/cli.js'))).toBe(true);
 
     for (const [subpath, targets] of Object.entries(pkg.exports)) {
+      if (typeof targets === 'string') {
+        const abs = resolve(import.meta.dirname, '..', targets);
+        expect(existsSync(abs), `missing ${subpath}: ${targets}`).toBe(true);
+        continue;
+      }
       for (const [cond, relPath] of Object.entries(targets)) {
         const abs = resolve(import.meta.dirname, '..', relPath);
         expect(existsSync(abs), `missing ${subpath} (${cond}): ${relPath}`).toBe(true);

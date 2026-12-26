@@ -2,7 +2,13 @@
   "name": "production-agent-testing-kit",
   "version": "0.1.0",
   "description": "TypeScript trajectory evaluation harness, silent-failure assertions, Wilson confidence calculator, and 1-click failure ingestion for production AI agents.",
+  "author": "BenkoA",
   "license": "MIT",
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "keywords": [
     "ai-agents",
     "evaluation",
@@ -64,13 +70,16 @@
       "types": "./dist/entries/ci.d.ts",
       "import": "./dist/entries/ci.js",
       "default": "./dist/entries/ci.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "tools",
     "docs",
-    "examples",
+    "examples/tutorial",
+    "examples/refund-agent",
+    "examples/rag-support-agent",
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
@@ -78,7 +87,7 @@
     "eval.config.example.ts"
   ],
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=20.19.0"
   },
   "scripts": {
     "test": "vitest run",

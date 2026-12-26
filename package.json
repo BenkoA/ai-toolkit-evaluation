@@ -1,0 +1,7 @@
+{
+  "name": "ai-toolkit-evaluation-workspace",
+  "private": true,
+  "workspaces": [
+    "starter-kit"
+  ]
+}

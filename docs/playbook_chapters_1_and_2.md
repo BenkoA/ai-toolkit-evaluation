@@ -48,15 +48,15 @@ Throughout this playbook, we enforce three rules:
 
 The **Production Agent Testing Kit** (`starter-kit/`) is intentionally framework-agnostic and dependency-light (TypeScript + Vitest + Zod). Whether your agent runs on LangChain, Vercel AI SDK, Mastra, or a custom tool loop, it only needs to emit one standardized trace object.
 
-### 2.1 The Standardized `AgentTrace` Contract (`src/types.ts`)
+### 2.1 The Standardized `Trace` Contract (`src/schemas.ts`)
 
-Every assertion in the harness operates on `AgentTrace`:
+Every assertion in the harness operates on `Trace` (raw ordered facts) paired with `TestCase` (script, faults, limits, and expectations):
 
-- **`toolCalls: ToolCallEvent[]`** — Every tool invocation, with:
-  - `status: 'ok' | 'empty' | 'error' | 'unknown'` — **Never** collapse a client timeout into `'error'` (use `'unknown'`), and never mark an empty `[]` / `{}` payload as `'ok'` (use `'empty'`).
-  - `isWrite?: boolean` and `idempotencyKey?: string` — Tracks write-side mutations and enforces key reuse across retries (no per-attempt timestamps).
-- **`modelTurns: ModelTurnEvent[]`** — Records `step`, `finishReason` (`'stop' | 'length' | 'tool_calls' | ...`), `outputText`, and token counts.
-- **`claimsSuccess: boolean` & `totalSteps: number`** — Captures whether the agent told the user it succeeded and how many steps it took.
+- **`events: TraceEvent[]`** — Ordered stream of `user_turn`, `model_turn`, `tool_call`, and `guardrail` events:
+  - `tool_call` records `status: 'ok' | 'empty' | 'error' | 'unknown'` — **Never** collapse a client timeout into `'error'` (use `'unknown'`), and never mark an empty `[]` / `{}` payload as `'ok'` (use `'empty'`).
+  - `sideEffect: 'read' | 'write'` and harness-issued `idempotencyKey?: string` track write-side mutations across retries (never letting the LLM invent per-attempt timestamps).
+  - `model_turn` records `finishReason` (`'stop' | 'length' | 'tool_use' | 'content_filter' | 'error' | 'other'`), `outputText`, `requestedToolCallIds`, `usage`, and `costUsd`.
+- **`outcome: { status, finalText, error? }`** — Captures run completion status and final text. Success claims (`claimsSuccess`) live in evaluation context/verdicts, never inside raw trace facts.
 
 ### 2.2 Project Layout & 5-Minute Quickstart
 
@@ -71,13 +71,13 @@ Core modules inside `starter-kit/src/`:
 
 | Module | Responsibility |
 | :--- | :--- |
-| `types.ts` | `AgentTrace`, `ToolCallEvent`, `ModelTurnEvent`, `ToolCallStatus` contracts |
-| `assertions.ts` | Deterministic blocker gates (`assertFollowedTrajectory`, `assertNoSilentEmptySuccess`, `assertReadBackAfterWrite`, `assertWriteIdempotency`, `assertValidToolSchemas`, `assertNoEmptyFinishReason`, `assertProgressMade`) |
-| `statistics.ts` | `wilsonScoreInterval`, `evaluateMultiRun`, `evaluateSequential` (3-or-N), and `assertNoRegression` |
-| `cassette.ts` | `createToolRecorder` (scrubs secrets on write) & `createToolReplayer` (validates response schemas on replay) |
-| `fault-injection.ts` | `$0` deterministic stubs (`createTimeoutAfterWriteStub`, `createEmpty200Stub`, `createStuckInProgressStub`, `createTokenExhaustionTurn`) |
-| `failure-ingestion.ts` | `captureAgentFailure` — 1-click serialization of broken traces into JSON regression fixtures |
-| `curation-parser.ts` | Parses curated Markdown/CSV golden test suites (`test_cases/golden_cases.md`, `golden_cases.csv`) |
+| `schemas.ts` | `Trace`, `TestCase`, `TraceAssertion`, `OutputAssertion`, `validateTrace`, `validateTestCase`, JSON Schema export |
+| `harness.ts` | `TraceRecorder`, `evaluateTraceAssertions`, `evaluateOutputAssertions`, `evaluateTestCase`, `evaluateTestCaseAsync` |
+| `stats.ts` | `wilson`, `evaluateMultiRun`, `evaluateSequential` (3-or-8), `releaseGate`, `passToTheK`, `triage` |
+| `llm-replay.ts` | `LlmCassette` (PII-redacted record/replay by request hash) & OpenAI/Anthropic/Gemini transports |
+| `faults.ts` | `FaultInjector`, `withFaults` (`timeout_after_commit`, `empty_result`, `fail_before_commit`, `rate_limited`, `expired_credential`, `malformed_result`, `crash_after_call`), `FakeRecordStore`, `SideEffectLedger` |
+| `pipeline.ts` | `redactTrace`, `scanForPii`, `draftCaseFromTrace`, `expandFromSeed`, `promoteCase`, golden CSV loader |
+| `adapters.ts` | `fromOtelTrace`, `fromLangfuseTrace`, `fromLangSmithRun`, `exportSuiteReportToOtel`, `exportSuiteReportToLangfuse`, `pushOtelReport`, `pushLangfuseReport` |
 
 ### 2.3 Wrapping Your First Tool & Running Your First Gate
 
@@ -85,20 +85,22 @@ To connect your existing agent, wrap your tool executor so it emits explicit `To
 
 ```typescript
 import {
-  assertFollowedTrajectory,
-  assertNoEmptyFinishReason,
-  assertNoSilentEmptySuccess,
-  assertReadBackAfterWrite,
-  assertWriteIdempotency,
-  type AgentTrace,
+  evaluateTraceAssertions,
+  type Trace,
+  type TraceAssertion,
 } from 'production-agent-testing-kit';
 
-export function assertRefundRunHealthy(trace: AgentTrace): void {
-  assertNoEmptyFinishReason(trace);
-  assertNoSilentEmptySuccess(trace, ['get_order']);
-  assertWriteIdempotency(trace, ['issue_refund']);
-  assertReadBackAfterWrite(trace, 'issue_refund', 'get_order');
-  assertFollowedTrajectory(trace, ['get_order', 'issue_refund'], { maxSteps: 6 });
+export function assertRefundRunHealthy(trace: Trace, claimsSuccess: boolean): string[] {
+  const assertions: TraceAssertion[] = [
+    { kind: 'finish_reason_not', values: ['length', 'error'] },
+    { kind: 'no_silent_empty_success', criticalTools: ['get_order'] },
+    { kind: 'idempotency_key_present', tools: ['issue_refund'] },
+    { kind: 'read_back_before_retry', writeTool: 'issue_refund', readTool: 'get_order' },
+    { kind: 'subsequence', tools: ['get_order', 'issue_refund'] },
+    { kind: 'max_steps', value: 6 },
+  ];
+
+  return evaluateTraceAssertions(trace, assertions, { claimsSuccess });
 }
 ```
 

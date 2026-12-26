@@ -332,6 +332,86 @@ describe('src/harness.ts & src/tiered-grader.ts', () => {
     });
     expect(extractFinalOutputText(emptyRec.build({ status: 'completed', finalText: '' }))).toBe('');
     emptyRec.modelTurn({ outputText: '   ', finishReason: 'stop' });
-    expect(extractFinalOutputText(emptyRec.build({ status: 'completed', finalText: '' }))).toBe('   ');
+    const built = emptyRec.build({ status: 'completed', finalText: '' });
+    expect(extractFinalOutputText(built)).toBe('   ');
+    expect(built.redaction).toEqual({ applied: false, ruleset: 'none' });
+    const mt = built.events[0];
+    expect(mt?.type === 'model_turn' && mt.usage).toEqual({ inputTokens: 0, outputTokens: 0 });
+    expect(mt?.type === 'model_turn' && mt.latencyMs).toBe(0);
+  });
+
+  it('defaults redaction honestly and enforces limits, finalState, and unfiredFaults in evaluateTestCase(Async)', async () => {
+    const prodRec = new TraceRecorder({
+      traceId: 'tr-prod',
+      runId: 'run-prod',
+      environment: 'production',
+      agent: { gitSha: 'local', promptHash: 'p', toolsetHash: 't' },
+    });
+    expect(prodRec.build({ status: 'completed', finalText: 'ok' }).redaction).toEqual({
+      applied: false,
+      ruleset: 'none',
+    });
+
+    const redactedRec = new TraceRecorder({
+      traceId: 'tr-prod-redacted',
+      runId: 'run-prod-redacted',
+      environment: 'production',
+      redaction: { applied: true, ruleset: 'pii-v1' },
+      agent: { gitSha: 'local', promptHash: 'p', toolsetHash: 't' },
+    });
+    expect(redactedRec.build({ status: 'completed', finalText: 'ok' }).redaction).toEqual({
+      applied: true,
+      ruleset: 'pii-v1',
+    });
+
+    let t = Date.UTC(2026, 4, 1);
+    const limitRec = new TraceRecorder({
+      traceId: 'tr-limits',
+      runId: 'run-limits',
+      environment: 'ci',
+      agent: { gitSha: 'local', promptHash: 'p', toolsetHash: 't' },
+      now: () => t,
+    });
+    limitRec.userTurn('Refund');
+    t += 500;
+    limitRec.modelTurn({ outputText: 'thinking', costUsd: 0.25 });
+    limitRec.modelTurn({ outputText: 'done', costUsd: 0.25 });
+    const trace = limitRec.build({ status: 'completed', finalText: 'done' });
+
+    const tc: TestCase = {
+      schemaVersion: SCHEMA_VERSION,
+      id: 'tc-extras-1',
+      title: 'extras check',
+      priority: 'standard',
+      failureClass: 'happy_path',
+      split: 'dev',
+      status: 'active',
+      owner: 'eng',
+      provenance: { kind: 'synthetic', redacted: true, addedBy: 'eng', addedOn: '2026-04-15' },
+      turns: [{ role: 'user', content: 'Refund' }],
+      environment: { initialState: { 'orders:1': { status: 'open' } }, allowedTools: ['lookup_order'] },
+      limits: { maxSteps: 1, maxCostUsd: 0.1, maxMs: 100 },
+      expect: {
+        trace: [],
+        state: { created: 0, changed: ['orders:1'], deleted: [] },
+      },
+      scoring: { report: { metric: 'pass_at_k', k: 1 }, gate: { type: 'all_pass', runs: 1 }, onFail: 'report_only' },
+    };
+
+    const syncProbs = evaluateTestCase(trace, tc, {}, {
+      finalState: { 'orders:1': { status: 'open' } },
+      unfiredFaults: [{ tool: 'lookup_order', kind: 'empty_result', onCall: 2 }],
+    });
+    expect(syncProbs.some((p) => p.includes('maxSteps'))).toBe(true);
+    expect(syncProbs.some((p) => p.includes('maxMs'))).toBe(true);
+    expect(syncProbs.some((p) => p.includes('maxCostUsd'))).toBe(true);
+    expect(syncProbs.some((p) => p.includes('changed records differ'))).toBe(true);
+    expect(syncProbs.some((p) => p.includes('unfiredFault'))).toBe(true);
+
+    const asyncProbs = await evaluateTestCaseAsync(trace, tc, {}, {
+      finalState: { 'orders:1': { status: 'open' } },
+      unfiredFaults: [{ tool: 'lookup_order', kind: 'empty_result', onCall: 2 }],
+    });
+    expect(asyncProbs).toEqual(syncProbs);
   });
 });

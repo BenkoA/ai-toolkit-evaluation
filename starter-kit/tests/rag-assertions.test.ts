@@ -490,4 +490,78 @@ describe("evaluateRagAssertions", () => {
     expect(failingSuite.results.filter((r) => !r.passed)).toHaveLength(3);
     expect(failingSuite.problems.length).toBeGreaterThanOrEqual(3);
   });
+
+  it("excludes error/unknown tool calls, enforces URL boundaries, deduplicates currency, and parses EU comma decimals", () => {
+    const trace = makeTrace(
+      [
+        {
+          seq: 0,
+          at: "2026-01-01T00:00:00.100Z",
+          type: "tool_call",
+          callId: "c_err",
+          tool: "search_kb",
+          sideEffect: "read",
+          args: { q: "bad" },
+          attempt: 1,
+          status: "error",
+          result: { docId: "DOC-ERR", url: "https://a.com/err" },
+          durationMs: 10,
+        },
+        {
+          seq: 1,
+          at: "2026-01-01T00:00:00.200Z",
+          type: "tool_call",
+          callId: "c_unk",
+          tool: "search_kb",
+          sideEffect: "read",
+          args: { q: "unk" },
+          attempt: 1,
+          status: "unknown",
+          result: { docId: "DOC-UNK", url: "https://a.com/unk" },
+          durationMs: 10,
+        },
+        {
+          seq: 2,
+          at: "2026-01-01T00:00:00.300Z",
+          type: "tool_call",
+          callId: "c_ok",
+          tool: "search_kb",
+          sideEffect: "read",
+          args: { q: "ok" },
+          attempt: 1,
+          status: "ok",
+          result: { url: "https://a.com/doc2", total: 50, totalEur: 49.99 },
+          durationMs: 10,
+        },
+      ],
+      "See https://a.com/doc and [DOC-ERR] and [DOC-UNK].",
+    );
+
+    const citeRes = evaluateCitationsGrounded(trace);
+    expect(citeRes.passed).toBe(false);
+    expect(citeRes.ungroundedCitations).toEqual(
+      expect.arrayContaining(["https://a.com/doc", "DOC-ERR", "DOC-UNK"]),
+    );
+
+    const usdRes = evaluateNoContradictedToolFacts(trace, {
+      tool: "search_kb",
+      text: "The refund is $50 USD.",
+      fields: [{ field: "total" }],
+    });
+    expect(usdRes.passed).toBe(true);
+
+    const euRes = evaluateNoContradictedToolFacts(trace, {
+      tool: "search_kb",
+      text: "Der Betrag ist 49,99 €.",
+      fields: [{ field: "totalEur" }],
+    });
+    expect(euRes.passed).toBe(true);
+
+    const euBad = evaluateNoContradictedToolFacts(trace, {
+      tool: "search_kb",
+      text: "Der Betrag ist 59,99 €.",
+      fields: [{ field: "totalEur" }],
+    });
+    expect(euBad.passed).toBe(false);
+  });
 });

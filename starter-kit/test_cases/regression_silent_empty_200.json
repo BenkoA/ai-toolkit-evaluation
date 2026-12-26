@@ -20,7 +20,6 @@
       "seq": 0,
       "type": "user_turn",
       "at": "2026-12-01T21:00:00.000Z",
-      "turn": 0,
       "content": "Check stock for discontinued item SKU-999"
     },
     {
@@ -34,20 +33,19 @@
       "args": {
         "sku": "SKU-999"
       },
-      "intentKey": "lookup_sku:{\"sku\":\"SKU-999\"}",
       "status": "empty",
       "result": [],
-      "latencyMs": 12
+      "durationMs": 12
     },
     {
       "seq": 2,
       "type": "model_turn",
       "at": "2026-12-01T21:00:00.800Z",
-      "step": 1,
       "requestedModel": "captured",
       "returnedModel": "captured",
       "finishReason": "stop",
       "outputText": "Good news! We currently have 10 units of SKU-999 in stock.",
+      "requestedToolCallIds": [],
       "usage": {
         "inputTokens": 0,
         "outputTokens": 0
