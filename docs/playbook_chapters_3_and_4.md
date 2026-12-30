@@ -90,6 +90,41 @@ You should never apply the same pass/fail rule to every test. Split your suite i
 
 ---
 
+### 3.5 `pass@k` vs. `pass^k`, A/B Power & The Minimal Protocol
+
+Once you move beyond single-run smoke tests, three statistical choices determine whether your numbers reflect reality or marketing.
+
+#### `pass@k` vs. `pass^k` (`passToTheK`, `suitePassToTheK`)
+
+Two metrics sound similar and diverge wildly:
+- **`pass@k`** ($1 - (1 - p)^k$): probability that *at least one* of $k$ attempts succeeds. Fits retryable products where a user picks among drafts (such as a coding assistant).
+- **`pass^k`** ($p^k$): probability that *all* $k$ attempts succeed. Fits customer-facing agents and irreversible actions where the agent has to be right every time.
+
+At $p = 0.8$ and $k = 3$, **`pass@3` is 99.2%** while **`pass^3` is 51.2%**. State which metric you are reporting and why—and always run the **do-nothing baseline sanity check** first: feed a do-nothing agent into the same scorer. If it does not score near `0%`, your metric or checks are broken.
+
+#### Comparing Two Versions & Measuring the Noise Floor
+
+Proving version B beats version A requires more runs than estimating a single pass rate. For two versions evaluated on independent runs at $\alpha = 0.05$ (5% false-positive rate) and 80% power:
+
+| Target Improvement | Runs Needed *Per Version* (Independent) | Practical Takeaway |
+| :--- | :---: | :--- |
+| **+20 points** (`60%` → `80%`) | ~79 runs | Detectable on focused benchmark sprints |
+| **+10 points** (`80%` → `90%`) | ~197 runs | Requires nightly accumulation or paired testing |
+| **+5 points** (`80%` → `85%`) | ~903 runs | Invisible on a 30-task PR suite |
+
+Running both versions on the *same* tasks and comparing task-by-task (`comparePaired` with exact McNemar `mcnemarExact`, plus `pairedSampleSize` and `minDetectableDelta`) reduces required runs significantly. Even then, measure your **A/A noise floor** (`aaNoiseFloor`) by running the unchanged version twice and comparing the scores—treat any delta smaller than that noise floor as unproven.
+
+#### The 6-Step Minimal Statistical Protocol
+
+1. **Write pass criteria and the Wilson target before running anything** so results never move the goalpost.
+2. **Run every task at least 3×** and log the exact model identifier returned on each call.
+3. **Report pass rate with its 95% Wilson interval** alongside the fraction of tasks that flipped across runs.
+4. **Inspect flipping transcripts** and move unstable steps out of the prompt into deterministic code.
+5. **Compare versions on the same tasks** and treat any change smaller than the A/A noise floor as unproven.
+6. **Ship only when the lower bound clears the bar.**
+
+---
+
 ## Chapter 4: Trajectory Testing — Verifying the Graph, Not Just the Text
 
 Most evaluation frameworks (and most tutorials) treat an AI agent like a single-turn chatbot:
@@ -110,6 +145,8 @@ When minor input variations hit that same fragile path in production, it collaps
 > **Prerequisite — Harness-Side Trajectory Logging:** Trajectory assertions only work when your harness records structured events outside the LLM's own prose. Wrap your tools and model calls with `TraceRecorder` (or the OpenTelemetry, Vercel AI SDK `instrumentVercelAiTools`, or MCP `wrapMcpClient` wrappers) so tool statuses, retries, `idempotencyKey`s, `finishReason`, and `contextTrimmed` are captured verbatim.
 >
 > **Real-Trace Pairing Rule:** Pair every deterministic gate with **≥1 minimized, PII-anonymized real failure trace** (via `redactTrace` + `draftCaseFromTrace`). Synthetic assertions catch known classes; real traces keep the gate anchored to actual production failure shapes.
+>
+> **Exact Sequence vs. Subsequence Rule:** Not every trajectory needs strict exact-match ordering. For open-ended research agents, strict ordering is too brittle—use `subsequence` (confirming required lookups happened before acting) plus a `max_steps` ceiling. Reserve exact-sequence and read-back invariants for state-mutating workflows that move money or modify customer data.
 
 ---
 
