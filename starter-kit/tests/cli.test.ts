@@ -7,6 +7,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CLI_VERSION, runCli } from "../src/cli.js";
 
 const KIT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const NODE_MODULES_DIR = existsSync(resolve(KIT_ROOT, "node_modules/typescript"))
+  ? resolve(KIT_ROOT, "node_modules")
+  : resolve(KIT_ROOT, "../node_modules");
 
 function createTestIo() {
   const logs: string[] = [];
@@ -181,7 +184,7 @@ describe("agent-eval CLI", () => {
       const code = await runCli(["init", "--dir=.", "--level=3"], cwd, t.io);
       expect(code).toBe(0);
 
-      symlinkSync(resolve(KIT_ROOT, "node_modules"), join(cwd, "node_modules"));
+      symlinkSync(NODE_MODULES_DIR, join(cwd, "node_modules"));
       writeFileSync(join(cwd, "package.json"), JSON.stringify({ type: "module" }), "utf8");
       writeFileSync(
         join(cwd, "tsconfig.json"),
@@ -221,13 +224,13 @@ describe("agent-eval CLI", () => {
         "utf8",
       );
 
-      execFileSync(resolve(KIT_ROOT, "node_modules/.bin/tsc"), ["-p", join(cwd, "tsconfig.json")], {
+      execFileSync(resolve(NODE_MODULES_DIR, ".bin/tsc"), ["-p", join(cwd, "tsconfig.json")], {
         cwd,
         encoding: "utf8",
       });
 
       const vitestOutput = execFileSync(
-        resolve(KIT_ROOT, "node_modules/.bin/vitest"),
+        resolve(NODE_MODULES_DIR, ".bin/vitest"),
         ["run", "evals/", "--config", vitestConfigPath],
         { cwd, encoding: "utf8" },
       );

@@ -167,6 +167,10 @@ describe('CI workflow ↔ report script contract', () => {
     };
     expect(rootPkg.private).toBe(true);
     expect(rootPkg.workspaces).toContain('starter-kit');
+    expect(existsSync(resolve(kitRoot, '../package-lock.json'))).toBe(true);
+    expect(workflow).toContain('cache-dependency-path: package-lock.json');
+    expect(workflow).not.toContain('cache-dependency-path: starter-kit/package-lock.json');
+    expect(releaseYml).toContain('cache-dependency-path: package-lock.json');
 
     const changesetConfigPath = resolve(kitRoot, '../.changeset/config.json');
     expect(existsSync(changesetConfigPath)).toBe(true);

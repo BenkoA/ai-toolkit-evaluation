@@ -2,7 +2,7 @@
 #
 # Layout note:
 # - Monorepo / subfolder layout (default below): copy this file to `<repo-root>/.github/workflows/agent-evals.yml`
-#   so paths (`working-directory: starter-kit`, `starter-kit/package-lock.json`, `starter-kit/reports/`) resolve from repo root.
+#   so paths (`working-directory: starter-kit`, `package-lock.json`, `starter-kit/reports/`) resolve from repo root.
 # - Standalone repo layout (if `starter-kit/` itself is your git root): remove `working-directory: starter-kit`
 #   and strip the `starter-kit/` prefix from `cache-dependency-path`, `.eval-cache`, and `upload-artifact` `path`.
 #
@@ -72,7 +72,7 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'
-          cache-dependency-path: starter-kit/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -128,7 +128,7 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: starter-kit/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Restore PR-mode eval baseline & results history
         id: restore-state
@@ -196,7 +196,7 @@ jobs:
           key: agent-eval-pr-main-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Publish JUnit eval results to Checks tab
-        if: always() && env.CAN_WRITE == 'true'
+        if: always() && env.CAN_WRITE == 'true' && hashFiles('starter-kit/reports/eval-report.xml') != ''
         uses: dorny/test-reporter@v1
         with:
           name: Agent Eval JUnit Report
@@ -271,7 +271,7 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: starter-kit/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Restore nightly eval baseline & results history
         uses: actions/cache/restore@v4

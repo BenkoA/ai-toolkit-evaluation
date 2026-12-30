@@ -16,6 +16,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const KIT_ROOT = resolve(TEST_DIR, '..');
+const NODE_MODULES_DIR = existsSync(join(KIT_ROOT, 'node_modules', 'typescript'))
+  ? join(KIT_ROOT, 'node_modules')
+  : resolve(KIT_ROOT, '../node_modules');
 
 const tempDirs: string[] = [];
 
@@ -53,14 +56,14 @@ describe('Clean-Room Consumer Packaging Test (npm pack -> isolated install)', ()
 
     // Provide peer/dev tooling from local node_modules (zero network access)
     for (const dep of ['zod', 'vitest', 'typescript', '@types']) {
-      const src = join(KIT_ROOT, 'node_modules', dep);
+      const src = join(NODE_MODULES_DIR, dep);
       if (existsSync(src)) {
         symlinkSync(src, join(nmDir, dep));
       }
     }
 
     const cliBin = join(pkgDest, 'dist/cli.js');
-    const tscBin = join(KIT_ROOT, 'node_modules/typescript/bin/tsc');
+    const tscBin = join(NODE_MODULES_DIR, 'typescript/bin/tsc');
 
     // 1. Version
     const version = execFileSync(process.execPath, [cliBin, '--version'], {
