@@ -95,6 +95,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Advisory check for eval & cassette modifications
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -z "${BASE_SHA}" ]; then
+            exit 0
+          fi
+          if ! CHANGED_FILES="$(git diff --name-only "${BASE_SHA}...HEAD" 2>/dev/null)"; then
+            echo "::notice title=Eval file advisory skipped::Unable to diff against base SHA ${BASE_SHA} (shallow clone)."
+            exit 0
+          fi
+          MATCHED="$(printf '%s\n' "${CHANGED_FILES}" | grep -E '^starter-kit/(test_cases|cassettes)/' || true)"
+          if [ -n "${MATCHED}" ]; then
+            {
+              echo "### ℹ️ Advisory: Eval or cassette files modified"
+              echo ""
+              echo "This pull request modifies files under \`starter-kit/test_cases/\` or \`starter-kit/cassettes/\`. Please verify eval/cassette diffs and contract rationales before merging:"
+              echo ""
+              while IFS= read -r file; do
+                if [ -n "${file}" ]; then
+                  echo "- \`${file}\`"
+                fi
+              done <<< "${MATCHED}"
+            } >> "${GITHUB_STEP_SUMMARY}"
+            echo "::notice title=Eval/cassette files modified::Review modified eval/cassette diffs and contract rationales in the job summary."
+          fi
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

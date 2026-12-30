@@ -39,11 +39,20 @@ export interface BaselineComponentHashes {
   toolHashes?: Record<string, string>;
 }
 
+export interface GateKillRateHistoryEntry {
+  runAt: string;
+  killRate: number;
+  killedMutants: number;
+  totalMutants: number;
+}
+
 export interface ResultsHistoryFile {
   schemaVersion: 1;
   updatedAt: string;
   baselineHashes?: BaselineComponentHashes;
   cases: Record<string, CaseHistoryRecord>;
+  /** Historical mutant kill rates grouped by gate/category ID. */
+  gateKillRates?: Record<string, GateKillRateHistoryEntry[]>;
 }
 
 export interface SuiteHistoryObservation {
@@ -55,6 +64,8 @@ export interface SuiteHistoryObservation {
   updateBaselineHashes?: boolean;
   /** Rolling history retention cap per case (default: 50). */
   maxEntriesPerCase?: number;
+  /** Optional per-gate mutant kill rates from this run's mutation suite. */
+  gateKillRates?: Record<string, { killedMutants: number; totalMutants: number; killRate: number }>;
   cases: Array<{
     caseId: string;
     tags?: string[];
@@ -101,6 +112,7 @@ export function saveResultsHistory(filePath: string, data: ResultsHistoryFile): 
     updatedAt: data.updatedAt,
     ...(data.baselineHashes ? { baselineHashes: data.baselineHashes } : {}),
     cases: sortedCases,
+    ...(data.gateKillRates ? { gateKillRates: data.gateKillRates } : {}),
   };
   writeFileAtomicSync(filePath, `${JSON.stringify(normalized, null, 2)}\n`);
 }
@@ -154,6 +166,29 @@ export function appendSuiteToHistory(
     observation.updateBaselineHashes ??
     (observation.mode === 'nightly' || history.baselineHashes === undefined);
 
+  let nextGateKillRates: Record<string, GateKillRateHistoryEntry[]> | undefined =
+    history.gateKillRates
+      ? Object.fromEntries(
+          Object.entries(history.gateKillRates).map(([k, list]) => [k, [...list]]),
+        )
+      : undefined;
+  if (observation.gateKillRates && Object.keys(observation.gateKillRates).length > 0) {
+    nextGateKillRates = nextGateKillRates ?? {};
+    for (const [gateId, entry] of Object.entries(observation.gateKillRates)) {
+      const merged = [
+        ...(nextGateKillRates[gateId] ?? []),
+        {
+          runAt,
+          killRate: entry.killRate,
+          killedMutants: entry.killedMutants,
+          totalMutants: entry.totalMutants,
+        },
+      ];
+      nextGateKillRates[gateId] =
+        merged.length > maxEntries ? merged.slice(merged.length - maxEntries) : merged;
+    }
+  }
+
   return {
     schemaVersion: 1,
     updatedAt: runAt,
@@ -163,6 +198,7 @@ export function appendSuiteToHistory(
         ? structuredClone(history.baselineHashes)
         : undefined,
     cases: nextCases,
+    ...(nextGateKillRates ? { gateKillRates: nextGateKillRates } : {}),
   };
 }
 

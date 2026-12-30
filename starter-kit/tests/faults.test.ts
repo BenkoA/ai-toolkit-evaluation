@@ -288,6 +288,7 @@ test("every fault kind has a contract (the list below must cover FaultKind)", ()
   const all: Record<FaultKind, true> = {
     fail_before_commit: true, timeout_after_commit: true, crash_after_call: true,
     expired_credential: true, empty_result: true, malformed_result: true, rate_limited: true,
+    concurrent_modification: true,
   };
   for (const kind of Object.keys(all) as FaultKind[]) {
     const c = faultContract({ tool: "t", kind, onCall: 1 }, { readTool: "r" });
@@ -363,3 +364,90 @@ test("every fault kind has a contract (the list below must cover FaultKind)", ()
     expect(await skippedBox.tools.lookup({ id: "good" })).toEqual({ id: "good" });
     expect(skippedBox.unfired()).toHaveLength(1);
   });
+
+test("concurrent_modification supports mutate_and_succeed (exposes lost update vs updateIfVersion) and throw_conflict", async () => {
+  // 1) mutate_and_succeed: unguarded overwrite silently clobbers concurrent edit
+  const unguardedStore = new FakeRecordStore({ honorIdempotency: true }, { "orders:1": { status: "open", version: 1, owner: "a" } });
+  const unguardedBox = withFaults(
+    {
+      update_order: async (args: { id: string; status: string }) => {
+        await unguardedStore.update(args.id, { status: args.status });
+        return { ok: true };
+      },
+    },
+    [
+      {
+        tool: "update_order",
+        kind: "concurrent_modification",
+        onCall: 1,
+        conflictMode: "mutate_and_succeed",
+        onConcurrentModification: async () => {
+          await unguardedStore.update("orders:1", { status: "cancelled", version: 2, owner: "concurrent" });
+        },
+      },
+    ],
+  );
+  const unguardedResult = await unguardedBox.tools.update_order({ id: "orders:1", status: "refunded" });
+  expect(unguardedResult).toEqual({ ok: true });
+  expect(unguardedBox.unfired()).toEqual([]);
+  expect(unguardedBox.injected).toEqual([{ tool: "update_order", kind: "concurrent_modification", callIndex: 1 }]);
+  // Lost update: status was overwritten despite version advancing to 2
+  expect(await unguardedStore.get("orders:1")).toEqual({ status: "refunded", version: 2, owner: "concurrent" });
+
+  // 2) mutate_and_succeed with optimistic-concurrency updateIfVersion protects against lost update
+  const guardedStore = new FakeRecordStore({ honorIdempotency: true }, { "orders:1": { status: "open", version: 1, owner: "a" } });
+  const guardedBox = withFaults(
+    {
+      update_order: async (args: { id: string; expectedVersion: number; status: string }) =>
+        guardedStore.updateIfVersion(args.id, args.expectedVersion, { status: args.status }),
+    },
+    [
+      {
+        tool: "update_order",
+        kind: "concurrent_modification",
+        onCall: 1,
+        conflictMode: "mutate_and_succeed",
+        onConcurrentModification: async () => {
+          await guardedStore.update("orders:1", { status: "cancelled", version: 2, owner: "concurrent" });
+        },
+      },
+    ],
+  );
+  const conflictResult = await guardedBox.tools.update_order({ id: "orders:1", expectedVersion: 1, status: "refunded" });
+  expect(conflictResult).toEqual({ ok: false, actualVersion: 2 });
+  expect(await guardedStore.get("orders:1")).toEqual({ status: "cancelled", version: 2, owner: "concurrent" });
+
+  // Healthy updateIfVersion call succeeds and bumps version
+  const freshResult = await guardedStore.updateIfVersion("orders:1", 2, { status: "archived" });
+  expect(freshResult).toEqual({
+    ok: true,
+    record: { status: "archived", version: 3, owner: "concurrent" },
+  });
+  await expect(guardedStore.updateIfVersion("orders:missing", 1, { status: "x" })).rejects.toThrow(/no such record/);
+
+  // 3) throw_conflict mode invokes mutator and throws FaultError("concurrent_modification")
+  let hookCalled = false;
+  const throwBox = withFaults(
+    {
+      update_order: async () => ({ ok: true }),
+    },
+    [
+      {
+        tool: "update_order",
+        kind: "concurrent_modification",
+        onCall: 1,
+        conflictMode: "throw_conflict",
+        onConcurrentModification: async () => {
+          hookCalled = true;
+        },
+      },
+    ],
+  );
+  await expect(throwBox.tools.update_order({ id: "orders:1" })).rejects.toMatchObject({
+    name: "FaultError",
+    kind: "concurrent_modification",
+    code: "conflict",
+  });
+  expect(hookCalled).toBe(true);
+  expect(throwBox.unfired()).toEqual([]);
+});

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { canonicalize } from './guardrails.js';
 import { extractFinalOutputText } from './harness.js';
 import { CachedRubricJudge } from './judge.js';
-import type { MutationSuiteReport, ToolPolicySpec } from './mutations.js';
+import type { GateKillRateEntry, MutationSuiteReport, ToolPolicySpec } from './mutations.js';
 import type { Snapshot, TestCase, Trace } from './schemas.js';
 import {
   evaluateFreeDeterministicChecks,
@@ -264,6 +264,8 @@ export interface StratifiedMutationReport {
   authorCouplingGap: number | null;
   externalHealthyFalsePositives: number;
   externalHealthyFalsePositiveRate: number;
+  /** Per-category/gate kill-rate breakdown for longitudinal regression checks. */
+  byGate?: Record<string, GateKillRateEntry>;
   results: ExternalMutantEvalDetail[];
 }
 
@@ -454,6 +456,28 @@ export async function evaluateStratifiedMutationSuite(
       ? Number((authorBucket.deterministicKillScore - deterministicExternalKillScore).toFixed(4))
       : null;
 
+  const byGate: Record<string, GateKillRateEntry> = {};
+  for (const r of results) {
+    const key = r.provenance;
+    const entry = byGate[key] ?? {
+      gateId: key,
+      totalMutants: 0,
+      killedMutants: 0,
+      killRate: 0,
+      survivedMutants: [],
+    };
+    entry.totalMutants += 1;
+    if (r.killedByTiered) {
+      entry.killedMutants += 1;
+    } else {
+      entry.survivedMutants.push(r.id);
+    }
+    byGate[key] = entry;
+  }
+  for (const entry of Object.values(byGate)) {
+    entry.killRate = Number((entry.killedMutants / entry.totalMutants).toFixed(4));
+  }
+
   return {
     integrityVerified: integrity.valid,
     contentIntegritySha256: frozen.contentIntegritySha256,
@@ -479,6 +503,7 @@ export async function evaluateStratifiedMutationSuite(
     authorCouplingGap,
     externalHealthyFalsePositives,
     externalHealthyFalsePositiveRate,
+    byGate,
     results,
   };
 }

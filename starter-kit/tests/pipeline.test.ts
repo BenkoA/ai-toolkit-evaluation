@@ -6,7 +6,12 @@ import { fileURLToPath } from "node:url";
 import { normalizeFinishReason } from "../src/framework-wrappers.js";
 import { RateLimitFault, withFaults, type Tool } from "../src/faults.js";
 import * as pipelinePkg from "../src/pipeline.js";
-import { PERTURB_OPS, redactValue } from "../src/pipeline.js";
+import {
+  PERTURB_OPS,
+  isLikelySecretToken,
+  redactValue,
+  shannonEntropy,
+} from "../src/pipeline.js";
 import * as schemasPkg from "../src/schemas.js";
 import {
   assignSplit,
@@ -585,5 +590,45 @@ describe('Failure-Layer Root-Cause Attribution & Redaction Guards (src/pipeline.
     expect(PERTURB_OPS).toContain('drop_identifier');
     expect(PERTURB_OPS).toContain('inject_instruction');
     expect(PERTURB_OPS.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('detects provider token prefixes and high-entropy secrets via shannonEntropy/isLikelySecretToken without false positives', () => {
+    expect(shannonEntropy('')).toBe(0);
+    expect(shannonEntropy('aaaaaa')).toBe(0);
+    expect(shannonEntropy('aB3!xY9@pQ2#mN7$')).toBeGreaterThan(3.8);
+
+    // High-entropy generic token & Basic auth header
+    expect(isLikelySecretToken('aB3xY9pQ2mN7kL4vR8wT1zC6dF5hJ0s')).toBe(true);
+    expect(isLikelySecretToken('Basic dXNlcjpwYXNzd29yZDEyMzQ1Ng==')).toBe(true);
+
+    // Zero false positives on SHA-256 hex digest, UUID, embedded ISO timestamp, placeholder tag, short/low-entropy strings
+    expect(isLikelySecretToken('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')).toBe(false);
+    expect(isLikelySecretToken('550e8400-e29b-41d4-a716-446655440000')).toBe(false);
+    expect(isLikelySecretToken('log_2026-12-30T13:20:15Z_abcDEF123456')).toBe(false);
+    expect(isLikelySecretToken('<SECRET_1>')).toBe(false);
+    expect(isLikelySecretToken('short123')).toBe(false);
+    expect(isLikelySecretToken('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')).toBe(false);
+
+    // New provider token prefixes are redacted
+    const gskToken = 'gsk_AbCdEfGhIjKlMnOpQrStUvWxYz123456';
+    const hfToken = 'hf_AbCdEfGhIjKlMnOpQrStUvWxYz123456';
+    const pplxToken = 'pplx-AbCdEfGhIjKlMnOpQrStUvWxYz123456';
+    const genericToken = 'Zx9Qp2Lm7Vr4Kw8Tn1Yc6Bf3Hg5Dj0Ms';
+    const sha256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+    const uuid = '550e8400-e29b-41d4-a716-44665544a0b0';
+    const isoWrapped = 'trace_2026-12-30T13:20:15Z_release_build';
+
+    const payload = {
+      secrets: `${gskToken} ${hfToken} ${pplxToken} ${genericToken}`,
+      safe: `${sha256} ${uuid} ${isoWrapped}`,
+    };
+    const redacted = redactValue(payload);
+    expect(redacted.secrets).not.toContain(gskToken);
+    expect(redacted.secrets).not.toContain(hfToken);
+    expect(redacted.secrets).not.toContain(pplxToken);
+    expect(redacted.secrets).not.toContain(genericToken);
+    expect(redacted.safe).toContain(sha256);
+    expect(redacted.safe).toContain(uuid);
+    expect(redacted.safe).toContain(isoWrapped);
   });
 });

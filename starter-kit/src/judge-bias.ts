@@ -391,3 +391,172 @@ export async function checkPairwisePositionBias(
     flips,
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* Intra-Input Repeat Stability & Logprob-Margin Pre-Flight            */
+/* ------------------------------------------------------------------ */
+
+export interface JudgeStabilityExample {
+  id: string;
+  outputText: string;
+  inputContext?: string;
+  /** Optional known ground-truth label (e.g. known-good or known-broken trace). */
+  expectedPassed?: boolean;
+}
+
+export interface JudgeStabilityOptions {
+  /** Number of uncached repeated evaluations per example (default 5, min 2). */
+  repeats?: number;
+  /** Maximum fraction of examples allowed to flip verdicts across repeats (default 0). */
+  maxFlipRate?: number;
+  /** Optional minimum acceptable verdict logprob margin when provider returns logprobs (default 0.5). */
+  minLogprobMargin?: number;
+}
+
+export interface JudgeStabilityRunRecord {
+  id: string;
+  expectedPassed?: boolean;
+  runs: Array<{ passed: boolean; score?: number; logprobMargin?: number }>;
+}
+
+export interface JudgeStabilityItemDetail {
+  id: string;
+  repeatCount: number;
+  passCount: number;
+  failCount: number;
+  flipped: boolean;
+  expectedPassed?: boolean;
+  expectedMismatch: boolean;
+  minLogprobMargin?: number;
+  lowMargin: boolean;
+}
+
+export interface JudgeStabilityReport {
+  exampleCount: number;
+  repeatsPerExample: number;
+  flippedCount: number;
+  flipRate: number;
+  maxFlipRate: number;
+  expectedMismatches: number;
+  lowMarginExamples: number;
+  logprobsAvailable: boolean;
+  fallbackUsed: 'logprobs_and_repeated_runs' | 'repeated_runs';
+  stable: boolean;
+  items: JudgeStabilityItemDetail[];
+}
+
+/**
+ * Summarize offline repeated-run judge evaluations into a stability report.
+ * Detects intra-input verdict flips, ground-truth mismatches, and low logprob margins.
+ */
+export function summarizeJudgeStabilityRuns(
+  runs: JudgeStabilityRunRecord[],
+  opts: Omit<JudgeStabilityOptions, 'repeats'> = {},
+): JudgeStabilityReport {
+  if (runs.length === 0) {
+    throw new RangeError('summarizeJudgeStabilityRuns requires at least one example.');
+  }
+  const maxFlipRate = opts.maxFlipRate ?? 0;
+  const minMarginThreshold = opts.minLogprobMargin ?? 0.5;
+  let flippedCount = 0;
+  let expectedMismatches = 0;
+  let lowMarginExamples = 0;
+  let logprobsAvailable = false;
+  let minRepeats = Number.POSITIVE_INFINITY;
+  const items: JudgeStabilityItemDetail[] = [];
+
+  for (const record of runs) {
+    if (record.runs.length === 0) {
+      throw new RangeError(`Judge stability example '${record.id}' has 0 runs.`);
+    }
+    if (record.runs.length < minRepeats) minRepeats = record.runs.length;
+    const passCount = record.runs.filter((r) => r.passed).length;
+    const failCount = record.runs.length - passCount;
+    const flipped = passCount > 0 && failCount > 0;
+    const majorityPassed = passCount >= failCount;
+    const expectedMismatch =
+      record.expectedPassed !== undefined && (flipped || majorityPassed !== record.expectedPassed);
+
+    const margins = record.runs
+      .map((r) => r.logprobMargin)
+      .filter((m): m is number => typeof m === 'number' && Number.isFinite(m));
+    let itemMinMargin: number | undefined;
+    let lowMargin = false;
+    if (margins.length > 0) {
+      logprobsAvailable = true;
+      itemMinMargin = Number(Math.min(...margins).toFixed(4));
+      lowMargin = itemMinMargin < minMarginThreshold;
+    }
+
+    if (flipped) flippedCount += 1;
+    if (expectedMismatch) expectedMismatches += 1;
+    if (lowMargin) lowMarginExamples += 1;
+
+    items.push({
+      id: record.id,
+      repeatCount: record.runs.length,
+      passCount,
+      failCount,
+      flipped,
+      ...(record.expectedPassed !== undefined ? { expectedPassed: record.expectedPassed } : {}),
+      expectedMismatch,
+      ...(itemMinMargin !== undefined ? { minLogprobMargin: itemMinMargin } : {}),
+      lowMargin,
+    });
+  }
+
+  const flipRate = Number((flippedCount / runs.length).toFixed(4));
+  const stable =
+    flipRate <= maxFlipRate && expectedMismatches === 0 && lowMarginExamples === 0;
+
+  return {
+    exampleCount: runs.length,
+    repeatsPerExample: Number.isFinite(minRepeats) ? minRepeats : 0,
+    flippedCount,
+    flipRate,
+    maxFlipRate,
+    expectedMismatches,
+    lowMarginExamples,
+    logprobsAvailable,
+    fallbackUsed: logprobsAvailable ? 'logprobs_and_repeated_runs' : 'repeated_runs',
+    stable,
+    items,
+  };
+}
+
+/**
+ * Stress-test a judge rubric for intra-input stability by scoring identical
+ * known-good / known-broken traces `repeats` times (must bypass caches).
+ * Automatically combines logprob-margin checks when exposed and falls back to
+ * repeated-run consistency for providers without logprobs (e.g. Anthropic).
+ */
+export async function checkJudgeStability(
+  examples: JudgeStabilityExample[],
+  evaluator: (
+    ex: JudgeStabilityExample,
+  ) => Promise<{ passed: boolean; score?: number; logprobMargin?: number }>,
+  opts: JudgeStabilityOptions = {},
+): Promise<JudgeStabilityReport> {
+  if (examples.length === 0) {
+    throw new RangeError('checkJudgeStability requires at least one example.');
+  }
+  const repeats = opts.repeats ?? 5;
+  if (!Number.isInteger(repeats) || repeats < 2) {
+    throw new RangeError(`checkJudgeStability repeats must be an integer >= 2, got ${repeats}.`);
+  }
+
+  const records: JudgeStabilityRunRecord[] = [];
+  for (const ex of examples) {
+    const runs: Array<{ passed: boolean; score?: number; logprobMargin?: number }> = [];
+    for (let i = 0; i < repeats; i++) {
+      runs.push(await evaluator(ex));
+    }
+    records.push({
+      id: ex.id,
+      ...(ex.expectedPassed !== undefined ? { expectedPassed: ex.expectedPassed } : {}),
+      runs,
+    });
+  }
+
+  return summarizeJudgeStabilityRuns(records, opts);
+}

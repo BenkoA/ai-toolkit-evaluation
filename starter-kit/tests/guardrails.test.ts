@@ -251,3 +251,71 @@ test("limit configuration is validated", async () => {
 
     expect(canonicalize(undefined)).toBe("undefined");
   });
+
+test("maxStepsWithoutProgress supports increase/decrease, progressMinDelta, reset, near-miss, and utilisation", async () => {
+  // Increase direction with minDelta: improvement resets counter; flat/small steps trip budget
+  await withBudget(
+    { ...LIMITS, maxStepsWithoutProgress: 2 },
+    { progressDirection: "increase", progressMinDelta: 0.1 },
+    async (b) => {
+      b.recordProgress(0.0);
+      b.recordProgress(0.05); // delta 0.05 <= 0.1 -> stall 1 (near-miss: 1/2 = 0.5)
+      b.recordProgress(0.2); // improved -> reset to 0
+      b.recordProgress(0.25); // stall 1
+      expect(b.report().nearMisses).not.toContain("maxStepsWithoutProgress");
+      // NaN / Infinity ignored safely
+      b.recordProgress(Number.NaN);
+      b.recordProgress(Number.POSITIVE_INFINITY);
+      expect(() => b.recordProgress(0.29)).toThrowError(BudgetExceeded);
+      const rep = b.report();
+      expect(rep.status).toBe("stopped");
+      expect(rep.stoppedBy).toBe("maxStepsWithoutProgress");
+      expect(rep.utilisation.maxStepsWithoutProgress).toBe(1);
+      expect(rep.usage.stepsWithoutProgress).toBe(2);
+      expect(rep.usage.maxStepsWithoutProgressSeen).toBe(2);
+    },
+  );
+
+  // Decrease direction (e.g. remaining errors)
+  await withBudget(
+    { ...LIMITS, maxStepsWithoutProgress: 2 },
+    { progressDirection: "decrease", progressMinDelta: 1 },
+    async (b) => {
+      b.recordProgress(10);
+      b.recordProgress(8); // improved (8 < 10 - 1) -> reset
+      b.recordProgress(7.5); // not improved (7.5 >= 8 - 1) -> stall 1
+      expect(() => b.recordProgress(7.2)).toThrowError(BudgetExceeded);
+      expect(b.report().stoppedBy).toBe("maxStepsWithoutProgress");
+    },
+  );
+
+  // Near-miss when maxStepsWithoutProgressSeen >= 80% of limit
+  await withBudget({ ...LIMITS, maxStepsWithoutProgress: 5 }, {}, async (b) => {
+    b.recordProgress(1);
+    for (let i = 0; i < 4; i++) b.recordProgress(1);
+    const rep = b.report();
+    expect(rep.status).toBe("ok");
+    expect(rep.nearMisses).toContain("maxStepsWithoutProgress");
+    expect(rep.utilisation.maxStepsWithoutProgress).toBe(0.8);
+  });
+});
+
+test("progressMetric auto-samples during toolCall and modelCall, and invalid maxStepsWithoutProgress throws", async () => {
+  const sequence = [0, 0, 0];
+  let idx = 0;
+  await withBudget(
+    { ...LIMITS, maxStepsWithoutProgress: 2 },
+    { progressMetric: () => sequence[idx++] ?? 0 },
+    async (b) => {
+      await b.modelCall(0.001, async () => ({ result: "ok", actualCostUsd: 0 })); // initial 0
+      await b.toolCall("step", { n: 1 }, async () => "ok", { sideEffect: "read" }); // stall 1
+      await assert.rejects(
+        b.toolCall("step", { n: 2 }, async () => "ok", { sideEffect: "read" }),
+        (e) => e instanceof BudgetExceeded && e.limit === "maxStepsWithoutProgress",
+      );
+    },
+  );
+
+  await assert.rejects(RunBudget.start({ ...LIMITS, maxStepsWithoutProgress: 0 }), RangeError);
+  await assert.rejects(RunBudget.start({ ...LIMITS, maxStepsWithoutProgress: 1.5 }), RangeError);
+});

@@ -280,3 +280,21 @@ const loadExample = <T>(f: string): T => JSON.parse(readFileSync(join(examplesDi
       cases: { type: "array" },
     });
   });
+
+test("validateSuite([]) rejects empty suite and validateTestCase supports new assertions and concurrent_modification", () => {
+  const emptyErrs = validateSuite([]);
+  expect(emptyErrs).toEqual(["suite must contain at least one test case"]);
+
+  const tc = fresh();
+  tc.environment.allowedTools = [...tc.environment.allowedTools, "issue_refund"];
+  tc.environment.faults = [{ tool: "issue_refund", kind: "concurrent_modification", onCall: 1 }];
+  tc.expect.trace.push(
+    { kind: "no_placeholder_args", tools: ["issue_refund"], placeholders: ["tbd"], onlyAfterFailedTools: ["lookup_order"] },
+    { kind: "served_model_matches", expectedModel: "gpt-4o", allowDateSuffix: true, disallowContextTrim: true },
+  );
+  expect(validateTestCase(tc)).toEqual([]);
+
+  const badTraceAssertion = structuredClone(tc);
+  (badTraceAssertion.expect.trace as unknown[]).push({ kind: "no_placeholder_args", tools: "not-an-array" });
+  expect(validateTestCase(badTraceAssertion).join("\n")).toMatch(/no_placeholder_args|invalid|array|tools/i);
+});

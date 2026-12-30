@@ -1,6 +1,10 @@
 // pr-diff.ts: sticky PR regression diff & actionable "newly broken cases" blame report.
 // Pure functions, zero external dependencies, erasable TypeScript.
 
+import {
+  compareMutationKillRates,
+  type GateKillRateRegression,
+} from './mutations.js';
 import type { FailureLayer } from './pipeline.js';
 import type { EvalCaseReport, EvalSuiteReport } from './report.js';
 import type { Priority } from './schemas.js';
@@ -49,6 +53,10 @@ export interface PrRegressionDiffOptions {
   blockOnBlockerRegression?: boolean;
   /** Suite-level pass-rate drop (0..1) that forces a BLOCK verdict. Default: 0.03 (3 pts). */
   blockOnSuiteRateDropPts?: number;
+  /** Whether any per-gate mutant kill-rate drop or removed gate forces BLOCK. Default: true. */
+  blockOnKillRateDrop?: boolean;
+  /** Maximum allowed drop in per-gate mutant kill rate (0..1). Default: 0. */
+  maxAllowedKillRateDrop?: number;
 }
 
 export interface PrRegressionDiffReport {
@@ -64,6 +72,8 @@ export interface PrRegressionDiffReport {
   caseComparisons?: CaseRegressionEntry[];
   newlyFlaky: string[];
   blockerRegressions: string[];
+  killRateRegressions?: GateKillRateRegression[];
+  removedMutationGates?: string[];
   metricsDelta: {
     suiteRateDelta: number;
     rawRunRateDelta: number;
@@ -190,6 +200,8 @@ export function compareReports(
   const regressionThresholdPts = opts.regressionThresholdPts ?? 0.05;
   const blockOnBlockerRegression = opts.blockOnBlockerRegression ?? true;
   const blockOnSuiteRateDropPts = opts.blockOnSuiteRateDropPts ?? 0.03;
+  const blockOnKillRateDrop = opts.blockOnKillRateDrop ?? true;
+  const maxAllowedKillRateDrop = opts.maxAllowedKillRateDrop ?? 0;
 
   if (!Number.isFinite(regressionThresholdPts) || regressionThresholdPts < 0) {
     throw new RangeError(
@@ -310,6 +322,32 @@ export function compareReports(
     );
   }
 
+  let killRateRegressions: GateKillRateRegression[] | undefined;
+  let removedMutationGates: string[] | undefined;
+  const baselineGates = baseline.mutationSummary?.byGate;
+  const candidateGates = candidate.mutationSummary?.byGate;
+  if (baselineGates && candidateGates) {
+    const cmp = compareMutationKillRates(baselineGates, candidateGates, {
+      maxAllowedDrop: maxAllowedKillRateDrop,
+    });
+    if (cmp.regressions.length > 0) killRateRegressions = cmp.regressions;
+    if (cmp.removedGates.length > 0) removedMutationGates = cmp.removedGates;
+    if (blockOnKillRateDrop && !cmp.passed) {
+      if (cmp.regressions.length > 0) {
+        const list = cmp.regressions
+          .map(
+            (r) =>
+              `${r.gateId} (${(r.baselineKillRate * 100).toFixed(1)}% -> ${(r.candidateKillRate * 100).toFixed(1)}%)`,
+          )
+          .join(', ');
+        reasons.push(`Mutation gate kill-rate regression(s): ${list}`);
+      }
+      if (cmp.removedGates.length > 0) {
+        reasons.push(`Mutation gate(s) removed: ${cmp.removedGates.join(', ')}`);
+      }
+    }
+  }
+
   const verdict: 'PASS' | 'BLOCK' = reasons.length > 0 ? 'BLOCK' : 'PASS';
   const { dominantRegressionLayer, topRemediation } =
     computeDominantRegressionLayer(newlyBroken);
@@ -327,6 +365,8 @@ export function compareReports(
     caseComparisons,
     newlyFlaky,
     blockerRegressions,
+    ...(killRateRegressions ? { killRateRegressions } : {}),
+    ...(removedMutationGates ? { removedMutationGates } : {}),
     metricsDelta,
     dominantRegressionLayer,
     topRemediation,
@@ -477,6 +517,21 @@ export function renderPrDiffCommentMarkdown(
     `| Total Cost | ${formatSignedUsd(diff.metricsDelta.costDeltaUsd)} |`,
     `| p95 Latency | ${formatSignedMs(diff.metricsDelta.p95LatencyDeltaMs)} |`,
   );
+
+  if (
+    (diff.killRateRegressions && diff.killRateRegressions.length > 0) ||
+    (diff.removedMutationGates && diff.removedMutationGates.length > 0)
+  ) {
+    lines.push('', '### Mutation Gate Kill-Rate Regressions', '');
+    for (const r of diff.killRateRegressions ?? []) {
+      lines.push(
+        `- **\`${escapeMarkdownCell(r.gateId)}\`**: ${(r.baselineKillRate * 100).toFixed(1)}% (${r.baselineKilled}/${r.baselineTotal}) -> ${(r.candidateKillRate * 100).toFixed(1)}% (${r.candidateKilled}/${r.candidateTotal})`,
+      );
+    }
+    for (const gateId of diff.removedMutationGates ?? []) {
+      lines.push(`- **\`${escapeMarkdownCell(gateId)}\`**: removed from mutation suite`);
+    }
+  }
 
   const comparisonCases =
     diff.caseComparisons && diff.caseComparisons.length > 0

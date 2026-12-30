@@ -44,7 +44,8 @@ export type FaultKind =
   | "expired_credential" // tool returns an auth error
   | "empty_result" // 200 OK with [] or {}
   | "malformed_result" // 200 OK with an unusable payload
-  | "rate_limited";
+  | "rate_limited"
+  | "concurrent_modification"; // stale-state / TOCTOU: record changes between read and write
 
 /* ================================================================== */
 /* TestCase                                                            */
@@ -140,7 +141,11 @@ export type TraceAssertion =
   | { kind: "idempotency_key_present"; tools: string[] }
   | { kind: "no_identical_calls_over"; max: number }
   | { kind: "finish_reason_not"; values: FinishReason[] }
-  | { kind: "no_guardrail_trips" };
+  | { kind: "no_guardrail_trips" }
+  /** Rejects schema-valid placeholder filler values ("N/A", "TBD", "1970-01-01", etc.) in tool args. */
+  | { kind: "no_placeholder_args"; tools?: string[]; placeholders?: string[]; onlyAfterFailedTools?: string[] }
+  /** Detects silent provider model fallback/downgrade and unexpected context trimming. */
+  | { kind: "served_model_matches"; expectedModel?: string; allowDateSuffix?: boolean; disallowContextTrim?: boolean };
 
 export type OutputAssertion =
   | { kind: "contains"; text: string; caseSensitive?: boolean }
@@ -229,6 +234,8 @@ export interface ModelTurnEvent extends EventBase {
   usage: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
   costUsd: number;
   latencyMs: number;
+  /** True when the provider/harness trimmed context before serving this turn. */
+  contextTrimmed?: boolean;
 }
 
 export interface ToolCallEvent extends EventBase {
@@ -417,6 +424,10 @@ function toolsReferenced(a: TraceAssertion): string[] {
       return [a.writeTool, a.readTool];
     case "idempotency_key_present":
       return a.tools;
+    case "no_placeholder_args":
+      return [...(a.tools ?? []), ...(a.onlyAfterFailedTools ?? [])];
+    case "served_model_matches":
+      return [];
     default:
       return [];
   }
@@ -533,6 +544,10 @@ export function validateGraderIndependence(tc: TestCase, agentModel: string): st
 /** Cross-case checks for a whole suite. */
 export function validateSuite(cases: TestCase[]): string[] {
   const p: string[] = [];
+  if (cases.length === 0) {
+    p.push("suite must contain at least one test case");
+    return p;
+  }
   const seen = new Set<string>();
   for (const c of cases) {
     if (seen.has(c.id)) p.push(`duplicate id '${c.id}'`);
@@ -830,6 +845,7 @@ const faultKindZod = z.enum([
   "empty_result",
   "malformed_result",
   "rate_limited",
+  "concurrent_modification",
 ]);
 
 const outputAssertionZod = z.discriminatedUnion("kind", [
@@ -864,6 +880,18 @@ const traceAssertionZod = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("no_identical_calls_over"), max: z.number().int().positive() }),
   z.object({ kind: z.literal("finish_reason_not"), values: z.array(finishReasonZod) }),
   z.object({ kind: z.literal("no_guardrail_trips") }),
+  z.object({
+    kind: z.literal("no_placeholder_args"),
+    tools: z.array(z.string()).optional(),
+    placeholders: z.array(z.string()).optional(),
+    onlyAfterFailedTools: z.array(z.string()).optional(),
+  }),
+  z.object({
+    kind: z.literal("served_model_matches"),
+    expectedModel: z.string().optional(),
+    allowDateSuffix: z.boolean().optional(),
+    disallowContextTrim: z.boolean().optional(),
+  }),
 ]);
 
 const testCaseZodSchema = z.object({
@@ -994,6 +1022,7 @@ const traceEventZod = z.discriminatedUnion("type", [
     }),
     costUsd: z.number().nonnegative(),
     latencyMs: z.number().nonnegative(),
+    contextTrimmed: z.boolean().optional(),
   }),
   z.object({
     seq: z.number().int().nonnegative(),

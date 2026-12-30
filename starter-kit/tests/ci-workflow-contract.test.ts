@@ -132,6 +132,22 @@ describe('CI workflow ↔ report script contract', () => {
     expect(actionYml).toContain('npm ci');
     expect(actionYml).toContain('SHIP');
     expect(actionYml).toContain('BLOCK');
+    // Protected eval-file guard inputs wired safely via env: (never raw expression interpolation in script:)
+    expect(actionYml).toContain('protect-eval-files:');
+    expect(actionYml).toContain('protected-eval-paths:');
+    expect(actionYml).toContain('eval-approval-label:');
+    expect(actionYml).toMatch(/PROTECTED_EVAL_PATHS:\s*\$\{\{\s*inputs\.protected-eval-paths\s*\}\}/);
+    expect(actionYml).toMatch(/EVAL_APPROVAL_LABEL:\s*\$\{\{\s*inputs\.eval-approval-label\s*\}\}/);
+    expect(actionYml).toContain('process.env.PROTECTED_EVAL_PATHS');
+    expect(actionYml).toContain('process.env.EVAL_APPROVAL_LABEL');
+  });
+
+  it('keeps docs/wilson-calculator.html and starter-kit/tools/wilson-calculator.html byte-for-byte identical', () => {
+    const docsCalcPath = resolve(kitRoot, '../docs/wilson-calculator.html');
+    const kitCalcPath = resolve(kitRoot, 'tools/wilson-calculator.html');
+    expect(existsSync(docsCalcPath)).toBe(true);
+    expect(existsSync(kitCalcPath)).toBe(true);
+    expect(readFileSync(docsCalcPath)).toEqual(readFileSync(kitCalcPath));
   });
 
   it('provides a provenance-enabled release workflow, safe dry_run default, and workspace root package.json', () => {

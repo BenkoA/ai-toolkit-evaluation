@@ -27,6 +27,7 @@ import {
   computeQaLabelsHash,
   computeQaQueueHash,
   createFetchJudgeTransport,
+  extractOpenAiVerdictLogprobMargin,
   sampleOutputsForQaLabelling,
   type QaAnnotatorLabelFile,
 } from '../src/judge.js';
@@ -39,9 +40,13 @@ import {
   createOpenAiAgentTransport,
   createGeminiAgentTransport,
   createProviderLlmTransport,
+  diffCassettes,
   estimateLlmCostUsd,
+  formatCassetteDiffMarkdown,
   normalizeModelId,
   resolveGeminiApiKey,
+  verifyCassetteRefreshWithMutants,
+  type LlmCassetteFile,
 } from '../src/llm-replay.js';
 const SrcCachedRubricJudge = CachedRubricJudge;
 const SrcLlmCassette = LlmCassette;
@@ -861,5 +866,158 @@ describe('Judge Fetch Transport Wire-Format Parsing (src/judge.ts)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('classifies schema, content, and metadata diffs in diffCassettes, formats Markdown, and re-verifies mutants', async () => {
+    const baseEntry = (key: string, outputText: string, usageTokens: number) => ({
+      key,
+      recordedAt: '2026-12-30T00:00:00.000Z',
+      source: 'live' as const,
+      requestSummary: {
+        model: 'gpt-4o',
+        temperature: 0,
+        messageCount: 1,
+        promptPreview: 'Refund ORD-1',
+      },
+      response: {
+        outputText,
+        toolCalls: [{ id: 'tc-1', name: 'lookup_order', arguments: { orderId: 'ORD-1' } }],
+        finishReason: 'stop' as const,
+        model: 'gpt-4o',
+        usage: { inputTokens: usageTokens, outputTokens: 10 },
+      },
+      estimatedCostUsd: 0.001,
+    });
+
+    const before: LlmCassetteFile = {
+      schemaVersion: 1,
+      entries: {
+        metaOnly: baseEntry('metaOnly', 'Same text', 100),
+        contentDiff: baseEntry('contentDiff', 'Old text', 100),
+        schemaDiff: baseEntry('schemaDiff', 'Same', 100),
+        removedKey: baseEntry('removedKey', 'Gone', 100),
+      },
+    };
+    const after: LlmCassetteFile = {
+      schemaVersion: 1,
+      entries: {
+        metaOnly: { ...baseEntry('metaOnly', 'Same text', 120), estimatedCostUsd: 0.002 },
+        contentDiff: baseEntry('contentDiff', 'New text', 100),
+        schemaDiff: {
+          ...baseEntry('schemaDiff', 'Same', 100),
+          response: {
+            ...baseEntry('schemaDiff', 'Same', 100).response,
+            finishReason: 'length',
+            toolCalls: [{ id: 'tc-1', name: 'lookup_order', arguments: { id: 'ORD-1' } }],
+          },
+        },
+        addedKey: baseEntry('addedKey', 'Brand new', 100),
+      },
+    };
+
+    const report = diffCassettes(before, after, {
+      gateOutcomesBefore: { refund_gate: true },
+      gateOutcomesAfter: { refund_gate: false },
+    });
+    expect(report.totalBefore).toBe(4);
+    expect(report.totalAfter).toBe(4);
+    expect(report.addedKeys).toEqual(['addedKey']);
+    expect(report.removedKeys).toEqual(['removedKey']);
+    expect(report.modifiedKeys).toEqual(['contentDiff', 'metaOnly', 'schemaDiff']);
+    expect(report.metadataChangeCount).toBeGreaterThanOrEqual(2);
+    expect(report.contentChangeCount).toBeGreaterThanOrEqual(2);
+    expect(report.schemaChangeCount).toBeGreaterThanOrEqual(2);
+    expect(report.gateFlips).toEqual([{ gateId: 'refund_gate', before: true, after: false }]);
+    expect(report.requiresManualReview).toBe(true);
+
+    // Metadata-only diff does not require manual review
+    const metaOnlyReport = diffCassettes(
+      { schemaVersion: 1, entries: { k: baseEntry('k', 'Same', 10) } },
+      { schemaVersion: 1, entries: { k: baseEntry('k', 'Same', 25) } },
+    );
+    expect(metaOnlyReport.requiresManualReview).toBe(false);
+
+    // Surviving mutant caught by verifyCassetteRefreshWithMutants
+    const mutantResult = await verifyCassetteRefreshWithMutants([
+      {
+        id: 'bad-refresh-mutant',
+        description: 'Mutant survives after loosened refresh',
+        runHealthy: async () => ({ ok: true }),
+        runMutant: async () => ({ ok: true }),
+        evaluate: (r) => (r.ok ? [] : ['failed']),
+      },
+    ]);
+    expect(mutantResult.passed).toBe(false);
+    expect(mutantResult.survivedMutants).toEqual(['bad-refresh-mutant']);
+
+    const md = formatCassetteDiffMarkdown(report, {
+      rationale: 'Updated refund copy',
+      mutantResult,
+    });
+    expect(md).toContain('Cassette Refresh Semantic Diff');
+    expect(md).toContain('Updated refund copy');
+    expect(md).toContain('refund_gate');
+    expect(md).toContain('bad-refresh-mutant');
+  });
+
+  it('extracts OpenAI verdict logprob margin and sends logprobs params when requestLogprobs is true', async () => {
+    expect(extractOpenAiVerdictLogprobMargin([])).toEqual({});
+    const parsed = extractOpenAiVerdictLogprobMargin([
+      { token: '"passed"', logprob: -0.01, top_logprobs: [{ token: '"passed"', logprob: -0.01 }] },
+      {
+        token: 'true',
+        logprob: -0.05,
+        top_logprobs: [
+          { token: 'true', logprob: -0.05 },
+          { token: 'false', logprob: -2.55 },
+        ],
+      },
+    ]);
+    expect(parsed.logprobMargin).toBe(2.5);
+    expect(parsed.minTokenLogprob).toBe(-0.05);
+
+    let capturedBody: Record<string, unknown> = {};
+    const transport = createFetchJudgeTransport({
+      provider: 'openai',
+      apiKey: 'sk-test-logprobs',
+      requestLogprobs: true,
+      fetchImpl: (async (_url, init) => {
+        capturedBody = JSON.parse(String(init?.body ?? '{}'));
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: { content: '{"passed": true, "score": 0.9, "rationale": "Solid."}' },
+                logprobs: {
+                  content: [
+                    { token: 'passed', logprob: -0.02 },
+                    {
+                      token: 'true',
+                      logprob: -0.1,
+                      top_logprobs: [
+                        { token: 'true', logprob: -0.1 },
+                        { token: 'false', logprob: -1.4 },
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 10 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    const verdict = await transport({
+      rubricId: 'r-lp',
+      criteria: 'Grounded.',
+      outputText: 'Yes',
+      model: 'gpt-4o-mini',
+      threshold: 0.7,
+    });
+    expect(capturedBody.logprobs).toBe(true);
+    expect(capturedBody.top_logprobs).toBe(5);
+    expect(verdict.logprobMargin).toBe(1.3);
   });
 });

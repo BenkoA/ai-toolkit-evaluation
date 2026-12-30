@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { canonicalize } from './guardrails.js';
 import type { TraceRecorder } from './harness.js';
 import { fetchWithRetry, readErrorBodySnippet, writeFileAtomicSync } from './internal-io.js';
+import { runMutationSuite, type MutationScenario, type MutationSuiteReport } from './mutations.js';
 import { redactValue } from './pipeline.js';
 import type { FinishReason } from './schemas.js';
 
@@ -58,6 +59,7 @@ export interface LlmResponse {
   toolCalls?: LlmToolCall[];
   usage: LlmUsage;
   latencyMs?: number;
+  contextTrimmed?: boolean;
   raw?: unknown;
 }
 
@@ -403,6 +405,7 @@ export class LlmCassette {
       },
       costUsd,
       latencyMs: res.latencyMs ?? 1,
+      ...(res.contextTrimmed !== undefined ? { contextTrimmed: res.contextTrimmed } : {}),
     });
   }
 }
@@ -1022,4 +1025,282 @@ export function createProviderLlmTransport(
       throw new Error(`Unsupported LLM provider '${String(unreachable)}'`);
     }
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Cassette Diff & Post-Refresh Mutant Re-Verification                 */
+/* ------------------------------------------------------------------ */
+
+export type CassetteDiffCategory = 'schema' | 'content' | 'metadata';
+
+export interface CassetteEntryFieldChange {
+  field: string;
+  category: CassetteDiffCategory;
+  before: unknown;
+  after: unknown;
+}
+
+export interface CassetteEntryDiff {
+  key: string;
+  changeType: 'added' | 'removed' | 'modified';
+  promptPreview: string;
+  modelBefore?: string;
+  modelAfter?: string;
+  changes: CassetteEntryFieldChange[];
+  requiresManualReview: boolean;
+}
+
+export interface CassetteGateOutcomeFlip {
+  gateId: string;
+  before: boolean;
+  after: boolean;
+}
+
+export interface CassetteMutantReverifyResult {
+  passed: boolean;
+  totalMutants: number;
+  killedMutants: number;
+  survivedMutants: string[];
+  falsePositives: number;
+  report: MutationSuiteReport;
+}
+
+export interface CassetteDiffReport {
+  totalBefore: number;
+  totalAfter: number;
+  addedKeys: string[];
+  removedKeys: string[];
+  modifiedKeys: string[];
+  unchangedCount: number;
+  entries: CassetteEntryDiff[];
+  schemaChangeCount: number;
+  contentChangeCount: number;
+  metadataChangeCount: number;
+  gateFlips: CassetteGateOutcomeFlip[];
+  requiresManualReview: boolean;
+}
+
+function toolCallShape(calls: LlmToolCall[] | undefined): Array<{ name: string; argKeys: string[] }> {
+  return (calls ?? []).map((c) => ({
+    name: c.name,
+    argKeys:
+      c.arguments && typeof c.arguments === 'object' && !Array.isArray(c.arguments)
+        ? Object.keys(c.arguments).sort()
+        : [],
+  }));
+}
+
+function classifyEntryChanges(before: LlmCassetteEntry, after: LlmCassetteEntry): CassetteEntryFieldChange[] {
+  const changes: CassetteEntryFieldChange[] = [];
+  const push = (field: string, category: CassetteDiffCategory, b: unknown, a: unknown) => {
+    if (canonicalize(b) !== canonicalize(a)) {
+      changes.push({ field, category, before: b, after: a });
+    }
+  };
+
+  // Structural / schema contract changes
+  push('response.toolCalls.shape', 'schema', toolCallShape(before.response.toolCalls), toolCallShape(after.response.toolCalls));
+  push('response.finishReason', 'schema', before.response.finishReason, after.response.finishReason);
+  push('requestSummary.model', 'schema', before.requestSummary.model, after.requestSummary.model);
+  push('requestSummary.messageCount', 'schema', before.requestSummary.messageCount, after.requestSummary.messageCount);
+
+  // Content read by the agent / tool arguments
+  push('response.outputText', 'content', before.response.outputText, after.response.outputText);
+  push(
+    'response.toolCalls.args',
+    'content',
+    (before.response.toolCalls ?? []).map((c) => ({ name: c.name, arguments: c.arguments })),
+    (after.response.toolCalls ?? []).map((c) => ({ name: c.name, arguments: c.arguments })),
+  );
+  push('response.model', 'content', before.response.model, after.response.model);
+  push('response.contextTrimmed', 'content', before.response.contextTrimmed, after.response.contextTrimmed);
+
+  // Informational metadata (usage, latency, timestamp, cost, source)
+  push('response.usage', 'metadata', before.response.usage, after.response.usage);
+  push('estimatedCostUsd', 'metadata', before.estimatedCostUsd, after.estimatedCostUsd);
+  push('source', 'metadata', before.source, after.source);
+
+  return changes;
+}
+
+/**
+ * Compare two cassette files side by side, classifying changes into schema,
+ * content (what the agent actually reads), and metadata, and surfacing any
+ * gate outcome flips across the refresh.
+ */
+export function diffCassettes(
+  before: LlmCassetteFile,
+  after: LlmCassetteFile,
+  opts: {
+    gateOutcomesBefore?: Record<string, boolean>;
+    gateOutcomesAfter?: Record<string, boolean>;
+  } = {},
+): CassetteDiffReport {
+  const beforeEntries = before.entries ?? {};
+  const afterEntries = after.entries ?? {};
+  const allKeys = [...new Set([...Object.keys(beforeEntries), ...Object.keys(afterEntries)])].sort();
+
+  const addedKeys: string[] = [];
+  const removedKeys: string[] = [];
+  const modifiedKeys: string[] = [];
+  const entries: CassetteEntryDiff[] = [];
+  let unchangedCount = 0;
+  let schemaChangeCount = 0;
+  let contentChangeCount = 0;
+  let metadataChangeCount = 0;
+
+  for (const key of allKeys) {
+    const b = beforeEntries[key];
+    const a = afterEntries[key];
+    if (!b && a) {
+      addedKeys.push(key);
+      entries.push({
+        key,
+        changeType: 'added',
+        promptPreview: a.requestSummary.promptPreview,
+        modelAfter: a.response.model,
+        changes: [],
+        requiresManualReview: true,
+      });
+      continue;
+    }
+    if (b && !a) {
+      removedKeys.push(key);
+      entries.push({
+        key,
+        changeType: 'removed',
+        promptPreview: b.requestSummary.promptPreview,
+        modelBefore: b.response.model,
+        changes: [],
+        requiresManualReview: true,
+      });
+      continue;
+    }
+    if (!b || !a) continue;
+
+    const changes = classifyEntryChanges(b, a);
+    if (changes.length === 0) {
+      unchangedCount += 1;
+      continue;
+    }
+    modifiedKeys.push(key);
+    for (const c of changes) {
+      if (c.category === 'schema') schemaChangeCount += 1;
+      else if (c.category === 'content') contentChangeCount += 1;
+      else metadataChangeCount += 1;
+    }
+    entries.push({
+      key,
+      changeType: 'modified',
+      promptPreview: a.requestSummary.promptPreview || b.requestSummary.promptPreview,
+      modelBefore: b.response.model,
+      modelAfter: a.response.model,
+      changes,
+      requiresManualReview: changes.some((c) => c.category === 'content' || c.category === 'schema'),
+    });
+  }
+
+  const gateFlips: CassetteGateOutcomeFlip[] = [];
+  if (opts.gateOutcomesBefore && opts.gateOutcomesAfter) {
+    const gateIds = [
+      ...new Set([
+        ...Object.keys(opts.gateOutcomesBefore),
+        ...Object.keys(opts.gateOutcomesAfter),
+      ]),
+    ].sort();
+    for (const gateId of gateIds) {
+      const bVal = opts.gateOutcomesBefore[gateId];
+      const aVal = opts.gateOutcomesAfter[gateId];
+      if (bVal !== undefined && aVal !== undefined && bVal !== aVal) {
+        gateFlips.push({ gateId, before: bVal, after: aVal });
+      }
+    }
+  }
+
+  const requiresManualReview =
+    addedKeys.length > 0 ||
+    removedKeys.length > 0 ||
+    schemaChangeCount > 0 ||
+    contentChangeCount > 0 ||
+    gateFlips.length > 0;
+
+  return {
+    totalBefore: Object.keys(beforeEntries).length,
+    totalAfter: Object.keys(afterEntries).length,
+    addedKeys,
+    removedKeys,
+    modifiedKeys,
+    unchangedCount,
+    entries,
+    schemaChangeCount,
+    contentChangeCount,
+    metadataChangeCount,
+    gateFlips,
+    requiresManualReview,
+  };
+}
+
+/**
+ * Re-run seeded mutants after a cassette refresh and require every mutant to
+ * stay killed with 0 healthy false positives (catches baked-in regressions).
+ */
+export async function verifyCassetteRefreshWithMutants<TRun>(
+  scenarios: MutationScenario<TRun>[],
+  opts: { concurrency?: number } = {},
+): Promise<CassetteMutantReverifyResult> {
+  const report = await runMutationSuite(scenarios, opts);
+  return {
+    passed: report.survivedMutants.length === 0 && report.falsePositives === 0,
+    totalMutants: report.totalMutants,
+    killedMutants: report.killedMutants,
+    survivedMutants: report.survivedMutants,
+    falsePositives: report.falsePositives,
+    report,
+  };
+}
+
+/** Render a concise Markdown summary of a cassette refresh diff for PR review. */
+export function formatCassetteDiffMarkdown(
+  report: CassetteDiffReport,
+  opts: { rationale?: string; mutantResult?: CassetteMutantReverifyResult } = {},
+): string {
+  const lines: string[] = [
+    '## Cassette Refresh Semantic Diff',
+    '',
+    `- **Entries:** ${report.totalBefore} -> ${report.totalAfter} (+${report.addedKeys.length} added, -${report.removedKeys.length} removed, ~${report.modifiedKeys.length} modified, ${report.unchangedCount} unchanged)`,
+    `- **Change breakdown:** ${report.schemaChangeCount} schema, ${report.contentChangeCount} content, ${report.metadataChangeCount} metadata`,
+    `- **Manual review required:** ${report.requiresManualReview ? 'YES' : 'no (metadata-only)'}`,
+  ];
+  if (opts.rationale) {
+    lines.push(`- **Contract rationale:** ${opts.rationale}`);
+  }
+  if (report.gateFlips.length > 0) {
+    lines.push('', '### Gate Outcome Flips');
+    for (const flip of report.gateFlips) {
+      lines.push(`- \`${flip.gateId}\`: ${flip.before ? 'PASS' : 'FAIL'} -> ${flip.after ? 'PASS' : 'FAIL'}`);
+    }
+  }
+  if (opts.mutantResult) {
+    lines.push(
+      '',
+      '### Post-Refresh Mutant Re-Verification',
+      `- **Status:** ${opts.mutantResult.passed ? 'PASS' : 'FAIL'} (${opts.mutantResult.killedMutants}/${opts.mutantResult.totalMutants} killed, ${opts.mutantResult.falsePositives} false positives)`,
+    );
+    if (opts.mutantResult.survivedMutants.length > 0) {
+      lines.push(`- **Survived mutants:** ${opts.mutantResult.survivedMutants.map((id) => `\`${id}\``).join(', ')}`);
+    }
+  }
+  if (report.entries.length > 0) {
+    lines.push('', '### Entry Changes');
+    for (const entry of report.entries) {
+      const tag = entry.changeType.toUpperCase();
+      lines.push(`- **[${tag}]** \`${entry.key.slice(0, 12)}\` — ${entry.promptPreview}`);
+      for (const ch of entry.changes) {
+        lines.push(
+          `  - \`${ch.field}\` (${ch.category}): \`${JSON.stringify(ch.before)}\` -> \`${JSON.stringify(ch.after)}\``,
+        );
+      }
+    }
+  }
+  return lines.join('\n');
 }

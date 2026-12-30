@@ -12,7 +12,12 @@ import {
 } from '../src/external-mutations.js';
 import { FaultInjector, SideEffectLedger, checkSideEffects } from '../src/faults.js';
 import { TraceRecorder, evaluateTraceAssertions } from '../src/harness.js';
-import { checkToolPolicyAssertions, runMutationSuite } from '../src/mutations.js';
+import { appendSuiteToHistory, type ResultsHistoryFile } from '../src/history-and-budgeting.js';
+import {
+  checkToolPolicyAssertions,
+  compareMutationKillRates,
+  runMutationSuite,
+} from '../src/mutations.js';
 import {
   buildRefundMutationScenarios,
   evaluateRefundMutationCatalog,
@@ -240,5 +245,90 @@ describe('src/faults.ts & src/mutations.ts', () => {
       outputPredicate: (text) => (text.includes('verified') ? null : 'missing verified keyword'),
     });
     expect(policyProblems).toHaveLength(3);
+  });
+
+  it('aggregates byGate kill rates, flags regressions/removed gates, and persists gateKillRates in history', async () => {
+    const suite = await runMutationSuite([
+      {
+        id: 'm-alpha-1',
+        gateId: 'gate_alpha',
+        description: 'Killed mutant in alpha',
+        runHealthy: async () => true,
+        runMutant: async () => false,
+        evaluate: (ok) => (ok ? [] : ['caught']),
+      },
+      {
+        id: 'm-alpha-2',
+        gateId: 'gate_alpha',
+        description: 'Survived mutant in alpha',
+        runHealthy: async () => true,
+        runMutant: async () => true,
+        evaluate: (ok) => (ok ? [] : ['caught']),
+      },
+      {
+        id: 'm-beta-1',
+        gateId: 'gate_beta',
+        description: 'Killed mutant in beta',
+        runHealthy: async () => true,
+        runMutant: async () => false,
+        evaluate: (ok) => (ok ? [] : ['caught']),
+      },
+    ]);
+
+    expect(suite.byGate.gate_alpha).toMatchObject({
+      gateId: 'gate_alpha',
+      totalMutants: 2,
+      killedMutants: 1,
+      killRate: 0.5,
+      survivedMutants: ['m-alpha-2'],
+    });
+    expect(suite.byGate.gate_beta).toMatchObject({
+      gateId: 'gate_beta',
+      totalMutants: 1,
+      killedMutants: 1,
+      killRate: 1,
+      survivedMutants: [],
+    });
+
+    // Drop blocked & removed gate blocked
+    const regress = compareMutationKillRates(suite.byGate, {
+      gate_alpha: { gateId: 'gate_alpha', totalMutants: 2, killedMutants: 0, killRate: 0, survivedMutants: ['m-alpha-1', 'm-alpha-2'] },
+    });
+    expect(regress.passed).toBe(false);
+    expect(regress.regressions).toHaveLength(1);
+    expect(regress.regressions[0]?.gateId).toBe('gate_alpha');
+    expect(regress.removedGates).toEqual(['gate_beta']);
+
+    // Improvement allowed
+    const improved = compareMutationKillRates(suite.byGate, {
+      gate_alpha: { gateId: 'gate_alpha', totalMutants: 2, killedMutants: 2, killRate: 1, survivedMutants: [] },
+      gate_beta: suite.byGate.gate_beta!,
+    });
+    expect(improved.passed).toBe(true);
+    expect(improved.improvedGates).toEqual(['gate_alpha']);
+
+    // History persistence appends gateKillRates
+    const emptyHistory: ResultsHistoryFile = {
+      schemaVersion: 1,
+      updatedAt: '2026-12-30T00:00:00.000Z',
+      cases: {},
+    };
+    const nextHistory = appendSuiteToHistory(emptyHistory, {
+      mode: 'pr',
+      simulated: false,
+      runAt: '2026-12-30T01:00:00.000Z',
+      hashes: { modelHash: 'm1', promptHash: 'p1', toolsetHash: 't1' },
+      cases: [{ caseId: 'c1', passes: 1, runs: 1 }],
+      gateKillRates: suite.byGate,
+    });
+    expect(nextHistory.gateKillRates?.gate_alpha).toEqual([
+      {
+        runAt: '2026-12-30T01:00:00.000Z',
+        killRate: 0.5,
+        killedMutants: 1,
+        totalMutants: 2,
+      },
+    ]);
+    expect(nextHistory.gateKillRates?.gate_beta).toHaveLength(1);
   });
 });

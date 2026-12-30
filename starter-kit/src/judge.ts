@@ -38,6 +38,10 @@ export interface RawJudgeResult {
   rationale: string;
   model?: string;
   usage?: LlmUsage;
+  /** Margin (top1 - top2 logprob) on the verdict token when exposed by the provider. */
+  logprobMargin?: number;
+  /** Lowest token logprob observed across the verdict response when exposed. */
+  minTokenLogprob?: number;
 }
 
 export interface JudgeVerdict {
@@ -51,6 +55,8 @@ export interface JudgeVerdict {
   outputTokens: number;
   costUsd: number;
   savedCostUsd: number;
+  /** Margin (top1 - top2 logprob) on the verdict token when exposed by the provider. */
+  logprobMargin?: number;
 }
 
 export interface JudgeCacheEntry {
@@ -266,6 +272,7 @@ export class CachedRubricJudge {
       outputTokens: usage.outputTokens,
       costUsd: cost,
       savedCostUsd: 0,
+      ...(live.logprobMargin !== undefined ? { logprobMargin: live.logprobMargin } : {}),
     };
   }
 
@@ -313,6 +320,66 @@ export interface FetchJudgeTransportOptions {
   timeoutMs?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
+  /** Request token logprobs on OpenAI-compatible endpoints to compute verdict confidence margins. */
+  requestLogprobs?: boolean;
+}
+
+interface OpenAiLogprobEntry {
+  token?: string;
+  logprob?: number;
+  top_logprobs?: Array<{ token?: string; logprob?: number }>;
+}
+
+/**
+ * Extract the decisive verdict token's logprob margin (`top1 - top2`) from
+ * OpenAI `choices[0].logprobs.content`. Prefers the `"true"` / `"false"` token
+ * immediately following `"passed"`.
+ */
+export function extractOpenAiVerdictLogprobMargin(
+  logprobsContent: unknown,
+): { logprobMargin?: number; minTokenLogprob?: number } {
+  if (!Array.isArray(logprobsContent) || logprobsContent.length === 0) return {};
+  const entries = logprobsContent as OpenAiLogprobEntry[];
+  let minTokenLogprob: number | undefined;
+  let seenPassedKey = false;
+  let verdictEntry: OpenAiLogprobEntry | undefined;
+  let fallbackBoolEntry: OpenAiLogprobEntry | undefined;
+
+  for (const entry of entries) {
+    if (typeof entry.logprob === 'number' && Number.isFinite(entry.logprob)) {
+      if (minTokenLogprob === undefined || entry.logprob < minTokenLogprob) {
+        minTokenLogprob = entry.logprob;
+      }
+    }
+    const tok = (entry.token ?? '').trim().toLowerCase().replace(/^["']|["']$/g, '');
+    if (tok === 'passed') {
+      seenPassedKey = true;
+      continue;
+    }
+    if (tok === 'true' || tok === 'false') {
+      if (seenPassedKey && !verdictEntry) {
+        verdictEntry = entry;
+      } else if (!fallbackBoolEntry) {
+        fallbackBoolEntry = entry;
+      }
+    }
+  }
+
+  const chosen = verdictEntry ?? fallbackBoolEntry;
+  let logprobMargin: number | undefined;
+  if (chosen && Array.isArray(chosen.top_logprobs) && chosen.top_logprobs.length >= 2) {
+    const sorted = [...chosen.top_logprobs]
+      .filter((t): t is { token?: string; logprob: number } => typeof t.logprob === 'number' && Number.isFinite(t.logprob))
+      .sort((a, b) => b.logprob - a.logprob);
+    if (sorted.length >= 2) {
+      logprobMargin = Number((sorted[0]!.logprob - sorted[1]!.logprob).toFixed(4));
+    }
+  }
+
+  return {
+    ...(logprobMargin !== undefined ? { logprobMargin } : {}),
+    ...(minTokenLogprob !== undefined ? { minTokenLogprob: Number(minTokenLogprob.toFixed(4)) } : {}),
+  };
 }
 
 function isOpenAiReasoningModel(model: string): boolean {
@@ -366,6 +433,7 @@ export function createFetchJudgeTransport(opts: FetchJudgeTransportOptions): Jud
             : { max_tokens: opts.maxTokens }
           : {}),
         response_format: { type: 'json_object' },
+        ...(opts.requestLogprobs ? { logprobs: true, top_logprobs: 5 } : {}),
         messages: [{ role: 'user', content: prompt }],
       };
       const res = await fetchWithRetry(
@@ -388,10 +456,16 @@ export function createFetchJudgeTransport(opts: FetchJudgeTransportOptions): Jud
       }
       const data = (await res.json()) as {
         model?: string;
-        choices?: Array<{ message?: { content?: string } }>;
+        choices?: Array<{
+          message?: { content?: string };
+          logprobs?: { content?: unknown };
+        }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
       const parsed = parseJudgeJson(data.choices?.[0]?.message?.content ?? '');
+      const lp = opts.requestLogprobs
+        ? extractOpenAiVerdictLogprobMargin(data.choices?.[0]?.logprobs?.content)
+        : {};
       return {
         ...parsed,
         model: data.model ?? model,
@@ -399,6 +473,7 @@ export function createFetchJudgeTransport(opts: FetchJudgeTransportOptions): Jud
           inputTokens: data.usage?.prompt_tokens ?? 0,
           outputTokens: data.usage?.completion_tokens ?? 0,
         },
+        ...lp,
       };
     }
 
@@ -479,13 +554,14 @@ export function createFetchJudgeTransport(opts: FetchJudgeTransportOptions): Jud
       throw new Error(detail ? `Gemini judge HTTP ${res.status}: ${detail}` : `Gemini judge HTTP ${res.status}`);
     }
     const data = (await res.json()) as {
+      modelVersion?: string;
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
     };
     const parsed = parseJudgeJson(data.candidates?.[0]?.content?.parts?.[0]?.text ?? '');
     return {
       ...parsed,
-      model,
+      model: data.modelVersion ?? model,
       usage: {
         inputTokens: data.usageMetadata?.promptTokenCount ?? 0,
         outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,

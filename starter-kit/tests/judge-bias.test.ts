@@ -562,5 +562,75 @@ describe('Judge Bias Diagnostics & Calibration CLI (src/judge-bias.ts & src/judg
     });
   });
 
+  it('evaluates judge rubric stability via checkJudgeStability and summarizeJudgeStabilityRuns', async () => {
+    const examples = [
+      { id: 'good-1', rubricId: 'r1', criteria: 'Accurate', outputText: 'Good', expectedPassed: true },
+      { id: 'bad-1', rubricId: 'r1', criteria: 'Accurate', outputText: 'Bad', expectedPassed: false },
+    ];
+
+    // Stable rubric with strong logprob margin
+    const stableReport = await judgeBiasPkg.checkJudgeStability(
+      examples,
+      async (ex) => ({ passed: ex.expectedPassed ?? true, score: ex.expectedPassed ? 0.95 : 0.05, logprobMargin: 1.8 }),
+      { repeats: 3, maxFlipRate: 0, minLogprobMargin: 0.5 },
+    );
+    expect(stableReport.stable).toBe(true);
+    expect(stableReport.flipRate).toBe(0);
+    expect(stableReport.expectedMismatches).toBe(0);
+    expect(stableReport.lowMarginExamples).toBe(0);
+    expect(stableReport.fallbackUsed).toBe('logprobs_and_repeated_runs');
+
+    // Flipping rubric rejected
+    let flipTick = 0;
+    const flipReport = await judgeBiasPkg.checkJudgeStability(
+      examples,
+      async (ex) => ({ passed: ex.id === 'good-1' ? flipTick++ % 2 === 0 : false }),
+      { repeats: 4, maxFlipRate: 0 },
+    );
+    expect(flipReport.stable).toBe(false);
+    expect(flipReport.flippedCount).toBe(1);
+    expect(flipReport.flipRate).toBe(0.5);
+    expect(flipReport.logprobsAvailable).toBe(false);
+    expect(flipReport.fallbackUsed).toBe('repeated_runs');
+
+    // Expected mismatch rejected
+    const mismatchReport = judgeBiasPkg.summarizeJudgeStabilityRuns([
+      {
+        id: 'wrong-verdict',
+        expectedPassed: true,
+        runs: [{ passed: false }, { passed: false }],
+      },
+    ]);
+    expect(mismatchReport.stable).toBe(false);
+    expect(mismatchReport.expectedMismatches).toBe(1);
+
+    // Low logprob margin flagged even without flips
+    const lowMarginReport = judgeBiasPkg.summarizeJudgeStabilityRuns(
+      [
+        {
+          id: 'shaky-margin',
+          expectedPassed: true,
+          runs: [
+            { passed: true, logprobMargin: 0.2 },
+            { passed: true, logprobMargin: 0.8 },
+          ],
+        },
+      ],
+      { minLogprobMargin: 0.5 },
+    );
+    expect(lowMarginReport.stable).toBe(false);
+    expect(lowMarginReport.lowMarginExamples).toBe(1);
+    expect(lowMarginReport.items[0]?.minLogprobMargin).toBe(0.2);
+
+    // Input validation
+    expect(() => judgeBiasPkg.summarizeJudgeStabilityRuns([])).toThrow(RangeError);
+    await expect(
+      judgeBiasPkg.checkJudgeStability([], async () => ({ passed: true })),
+    ).rejects.toThrow(RangeError);
+    await expect(
+      judgeBiasPkg.checkJudgeStability(examples, async () => ({ passed: true }), { repeats: 1 }),
+    ).rejects.toThrow(RangeError);
+  });
+
   /* ================================================================== */
   /* 3. Idea 3: 4-Stage Cascading Evaluation Pipeline (evaluateTiered)  */

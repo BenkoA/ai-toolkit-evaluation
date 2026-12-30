@@ -469,6 +469,9 @@ export async function generateEvalSuiteReport(
     mode: effectiveOptions.mode,
     simulated: !anyRealRun,
     hashes: baselineHashes,
+    ...(suiteResult.mutationSummary?.byGate
+      ? { gateKillRates: suiteResult.mutationSummary.byGate }
+      : {}),
     cases: caseInputs.map((ci) => {
       if (ci.runs && ci.runs.length > 0) {
         const passes = ci.runs.filter((r) => r.passed).length;

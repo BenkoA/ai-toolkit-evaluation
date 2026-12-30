@@ -49,6 +49,18 @@ inputs:
     description: 'Restore and save main-branch baseline & results history via actions/cache.'
     required: false
     default: 'true'
+  protect-eval-files:
+    description: 'Fail pull requests that modify eval, test-case, or cassette paths without the approval label.'
+    required: false
+    default: 'false'
+  protected-eval-paths:
+    description: 'Comma-separated path prefixes protected on pull requests.'
+    required: false
+    default: 'test_cases/,evals/,cassettes/'
+  eval-approval-label:
+    description: 'PR label required when protected eval files change.'
+    required: false
+    default: 'eval-change-approved'
 
 outputs:
   report-json:
@@ -93,6 +105,53 @@ runs:
         key: agent-eval-${{ inputs.mode }}-main-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
           agent-eval-${{ inputs.mode }}-main-
+
+    - name: Guard protected eval/test files
+      if: inputs.protect-eval-files == 'true' && github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      env:
+        PROTECTED_EVAL_PATHS: ${{ inputs.protected-eval-paths }}
+        EVAL_APPROVAL_LABEL: ${{ inputs.eval-approval-label }}
+      with:
+        script: |
+          const prefixes = (process.env.PROTECTED_EVAL_PATHS || '')
+            .split(',')
+            .map((p) => p.trim().replace(/^\.\//, ''))
+            .filter(Boolean);
+          const approvalLabel = (process.env.EVAL_APPROVAL_LABEL || '').trim();
+          if (prefixes.length === 0) {
+            return;
+          }
+          const { owner, repo } = context.repo;
+          const pull_number = context.issue.number;
+          const files = await github.paginate(github.rest.pulls.listFiles, {
+            owner,
+            repo,
+            pull_number,
+            per_page: 100,
+          });
+          const modifiedProtected = files
+            .map((f) => f.filename)
+            .filter((name) => {
+              const normalized = name.replace(/^\.\//, '');
+              return prefixes.some((prefix) => normalized.startsWith(prefix));
+            });
+          if (modifiedProtected.length === 0) {
+            return;
+          }
+          const { data: labels } = await github.rest.issues.listLabelsOnIssue({
+            owner,
+            repo,
+            issue_number: pull_number,
+            per_page: 100,
+          });
+          const hasApproval = approvalLabel !== '' && labels.some((l) => l.name === approvalLabel);
+          if (!hasApproval) {
+            core.setFailed(
+              `Protected eval/test files were modified without the required "${approvalLabel}" label:\n` +
+                modifiedProtected.map((f) => `- ${f}`).join('\n')
+            );
+          }
 
     - name: Run agent-eval gate
       id: eval

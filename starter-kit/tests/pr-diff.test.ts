@@ -527,4 +527,75 @@ describe('pr-diff: compareReports & renderPrDiffCommentMarkdown', () => {
     expect(md).toContain('No regressions detected.');
     expect(md).toContain('<summary>Full per-case comparison (1 case)</summary>');
   });
+
+  it('blocks on mutation gate kill-rate regression and removed mutation gates in compareReports and Markdown', () => {
+    const emptyBucket = (provenance: 'placeholder_template' | 'production_incident' | 'frozen_external_model') => ({
+      provenance,
+      totalMutants: 0,
+      killedDeterministic: 0,
+      killedTiered: 0,
+      deterministicKillScore: 0,
+      tieredKillScore: 0,
+      killScore: 0,
+      survivedDeterministic: [],
+      survivedTiered: [],
+      healthyBaselineRuns: 0,
+      falsePositives: 0,
+      falsePositiveRate: 0,
+    });
+    const mkMutationSummary = (byGate: Record<string, { gateId: string; totalMutants: number; killedMutants: number; killRate: number; survivedMutants: string[] }>) => ({
+      integrityVerified: true,
+      contentIntegritySha256: 'abc',
+      byProvenance: {
+        author_synthetic: null,
+        placeholder_template: emptyBucket('placeholder_template'),
+        production_incident: emptyBucket('production_incident'),
+        frozen_external_model: emptyBucket('frozen_external_model'),
+      },
+      totalExternalMutants: 0,
+      killedExternalDeterministic: 0,
+      killedExternalTiered: 0,
+      deterministicExternalKillScore: 0,
+      tieredExternalKillScore: 0,
+      externalOnlyKillScore: 0,
+      totalPlaceholderMutants: 0,
+      killedPlaceholderDeterministic: 0,
+      killedPlaceholderTiered: 0,
+      deterministicPlaceholderKillScore: 0,
+      tieredPlaceholderKillScore: 0,
+      realExternalCorpusEmpty: true,
+      honestyNote: '',
+      authorCouplingGap: null,
+      externalHealthyFalsePositives: 0,
+      externalHealthyFalsePositiveRate: 0,
+      byGate,
+      results: [],
+    });
+
+    const baseline = buildSuiteReport({
+      suiteName: 'suite@main',
+      cases: [{ id: 'case-ok', title: 'Happy path', priority: 'blocker', outcomes: [true, true] }],
+      mutationSummary: mkMutationSummary({
+        gate_refund: { gateId: 'gate_refund', totalMutants: 4, killedMutants: 4, killRate: 1, survivedMutants: [] },
+        gate_auth: { gateId: 'gate_auth', totalMutants: 2, killedMutants: 2, killRate: 1, survivedMutants: [] },
+      }),
+    });
+    const candidate = buildSuiteReport({
+      suiteName: 'suite@pr',
+      cases: [{ id: 'case-ok', title: 'Happy path', priority: 'blocker', outcomes: [true, true] }],
+      mutationSummary: mkMutationSummary({
+        gate_refund: { gateId: 'gate_refund', totalMutants: 4, killedMutants: 2, killRate: 0.5, survivedMutants: ['m3', 'm4'] },
+      }),
+    });
+
+    const diff = compareReports(baseline, candidate);
+    expect(diff.verdict).toBe('BLOCK');
+    expect(diff.reasons.some((r) => r.includes('Mutation gate kill-rate regression'))).toBe(true);
+    expect(diff.reasons.some((r) => r.includes('Mutation gate(s) removed'))).toBe(true);
+
+    const md = renderPrDiffCommentMarkdown(diff);
+    expect(md).toContain('**BLOCK**');
+    expect(md).toContain('gate_refund');
+    expect(md).toContain('gate_auth');
+  });
 });

@@ -202,7 +202,7 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
         <div class="verdict hold" id="vd"><span class="tag" id="vt">HOLD</span><span id="vm"></span></div>
         <div class="note-line hidden" id="nextStepNote"></div>
         <div class="note-line warn hidden" id="edgeNote"></div>
-        <div class="note-line" id="corrNote">Note: Repeating the exact same prompt N times is correlated, not independent across tasks—diverse test cases matter as much as N.</div>
+        <div class="note-line" id="corrNote">Note: Use N=1 for deterministic contract blockers, N=3–5 as a flakiness detector (not statistical proof), and N=20–35+ for statistical release gates (e.g., 35/35 → 90.1% 95% Wilson lower bound). Repeating the exact same prompt N times is also correlated—diverse test cases matter as much as N.</div>
 
         <div class="actions-bar">
           <button class="act-btn" id="copyPrBtn" type="button">Copy as Markdown</button>
@@ -296,7 +296,7 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
 </div>
 
 <footer>
-  <span>Client-side only • <a href="https://github.com/BenkoA/ai-toolkit-evaluation/blob/main/starter-kit/src/statistics.ts" target="_blank" rel="noopener">src/statistics.ts</a></span>
+  <span>Client-side only • <a href="https://github.com/BenkoA/ai-toolkit-evaluation/blob/main/starter-kit/src/stats.ts" target="_blank" rel="noopener">src/stats.ts</a></span>
   <a href="https://drinupages.gumroad.com/l/agent-preflight-checklist" target="_blank" rel="noopener">Get the 10-Point Production Pre-Flight Checklist →</a>
 </footer>
 </div>
@@ -406,12 +406,19 @@ footer a{color:var(--accent);text-decoration:none}footer a:hover{text-decoration
           :"Observed rate is too close to "+t+"%; even 5,000 runs won't clear "+t+"% at "+confLabel+".";
       }else{$("nextStepNote").classList.add("hidden")}
 
-      // 0/n or n/n edge warning
+      // Small-n flakiness-detector note & 0/n or n/n edge warning
       if(k===0||k===n){
         $("edgeNote").classList.remove("hidden");
-        $("edgeNote").textContent=k===n
+        var edgeMsg=k===n
           ?"Edge case ("+k+"/"+n+"): 100% observed does not mean 0% failure risk — "+confLabel+" upper failure risk is still "+pct(1-w.lo)+"."
           :"Edge case (0/"+n+"): 0% observed still allows up to "+pct(w.hi)+" true pass rate at "+confLabel+" confidence.";
+        if(n<=5){
+          edgeMsg+=" At n ≤ 5, treat this as a flakiness detector (not statistical proof); use deterministic N=1 blockers for invariants and N=20–35+ for statistical gating.";
+        }
+        $("edgeNote").textContent=edgeMsg;
+      }else if(n<=5){
+        $("edgeNote").classList.remove("hidden");
+        $("edgeNote").textContent="Small sample (n="+n+"): treat n ≤ 5 as a flakiness detector (not statistical proof). Pair deterministic N=1 blockers with N=20–35+ runs for statistical gating.";
       }else{$("edgeNote").classList.add("hidden")}
 
       var chips=document.querySelectorAll(".chip");

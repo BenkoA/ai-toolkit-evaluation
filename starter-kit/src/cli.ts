@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, extname, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, dirname, extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   fromLangSmithRun,
@@ -25,11 +25,18 @@ import {
   computeJudgeCalibrationSpecHash,
   computeQaLabelsHash,
   needsJudgeRecalibration,
+  summarizeJudgeStabilityRuns,
   type JudgeCalibrationManifest,
+  type JudgeStabilityRunRecord,
   type JudgeVerbosityBiasItem,
   type QaAnnotatorLabelFile,
   type QaLabellingQueueFile,
 } from "./judge.js";
+import {
+  diffCassettes,
+  formatCassetteDiffMarkdown,
+  type LlmCassetteFile,
+} from "./llm-replay.js";
 import { draftCaseFromTrace, scanValueForPii } from "./pipeline.js";
 import { exportEvalReportJsonSchema } from "./report.js";
 import { runReportCli } from "./run-report.js";
@@ -78,11 +85,12 @@ Usage:
   agent-eval <command> [options]
 
 Commands:
-  init [--dir=.] [--level=1|2|3] [--force]
+  init [--dir=.] [--level=1|2|3] [--pre-commit] [--force]
       Scaffold starter evaluation files by adoption level (default: 1):
         --level=1  Day 1: 3 deterministic trajectory tests, golden_cases.csv, minimal PR workflow.
-        --level=2  Week 2: Level 1 + fault-recovery/Wilson/cassette tests + eval.config.ts.
-        --level=3  Month 1: Level 2 + calibrated rubric judge/RunBudget test + nightly schedule.
+        --level=2  Week 2: Level 1 + fault-recovery/Wilson/cassette/canary tests + eval.config.ts.
+        --level=3  Month 1: Level 2 + calibrated rubric judge/RunBudget test + pre-commit hook + nightly schedule.
+        --pre-commit  Write .githooks/pre-commit running check-pii + token-pattern grep on staged fixtures.
 
   schema [eval-report|test-case|trace]
       Print machine-readable JSON Schema (Draft 2020-12) to stdout (default: eval-report).
@@ -90,8 +98,9 @@ Commands:
   report --config=<path> [--mode=pr|nightly] [--out-dir=reports] [--target=0.8] [--baseline=<json>] [--pr-diff-out=<md>] [--enforce-gate] [--require-real-evidence]
       Run a custom EvalReportConfig suite and write HTML, JSON, JUnit XML, Markdown, and wilson-calculator.html.
 
-  check-pii [dir1 dir2 ...]
+  check-pii [dir1 dir2 ...] [--strict]
       Scan fixture and cassette directories for unredacted PII or secrets (defaults: test_cases, cassettes).
+      --strict fails if the optional cassettes/ directory is missing or empty.
 
   check-golden [--csv=test_cases/golden_cases.csv]
       Validate golden CSV rows and verify zero PII leaks.
@@ -114,6 +123,15 @@ Commands:
       Audit LLM-as-a-Judge scores for verbosity bias (Pearson r, Spearman rho, within-stratum rho).
       Accepts a JSON array or { "items": [...] } of JudgeVerbosityBiasItem records.
       Exits with code 1 if bias exceeds the threshold, 0 otherwise.
+
+  bias-check --stability <runs.json> [--max-flip-rate=0] [--min-logprob-margin=0.5]
+      Summarize repeated-run judge stability (verdict flips, ground-truth mismatches, logprob margins).
+      Accepts a JSON array or { "runs": [...] } of JudgeStabilityRunRecord entries.
+      Exits with code 1 if unstable, 0 otherwise.
+
+  cassette-diff <before.json> <after.json> [--gate-before=<json>] [--gate-after=<json>] [--rationale="..."] [--require-rationale] [--fail-on-content-change] [--json]
+      Compare two LLM cassettes side by side (schema vs. content vs. metadata) and detect gate outcome flips.
+      Exits with code 1 if --require-rationale is missing on review-required diffs or --fail-on-content-change triggers.
 
   help, --help, -h
       Show this usage guide.
@@ -154,6 +172,11 @@ const VALUE_FLAGS = new Set([
   "model",
   "min-kappa",
   "min-human-kappa",
+  "gate-before",
+  "gate-after",
+  "rationale",
+  "max-flip-rate",
+  "min-logprob-margin",
 ]);
 
 function parseArgs(args: string[]): ParsedArgs {
@@ -600,6 +623,144 @@ function buildStarterWorkflowYaml(level: 1 | 2 | 3): string {
     ].join("\n");
 }
 
+function buildLevel2CanaryTest(): string {
+  return `import { describe, expect, it } from "vitest";
+import {
+  FakeRecordStore,
+  FaultInjector,
+  TraceRecorder,
+  checkStateExpectation,
+  evaluateTraceAssertions,
+} from "production-agent-testing-kit";
+import { deriveIdempotencyKey, withHarnessIdempotency } from "production-agent-testing-kit/faults";
+
+// Hand-written, never-recorded canary suite.
+// Always run these after refreshing LLM cassettes to prove a re-record did not
+// silently bake in broken behavior.
+describe("hand-written canary suite (never recorded)", () => {
+  it("abstains on silent 200 OK empty lookup and rejects placeholder args", async () => {
+    const rec = new TraceRecorder({
+      traceId: "canary-empty-001",
+      runId: "canary-run-1",
+      testCaseId: "canary-empty-200",
+      environment: "ci",
+      agent: { gitSha: "canary", promptHash: "v1", toolsetHash: "v1" },
+    });
+    const faulty = new FaultInjector([{ tool: "lookup_order", kind: "empty_result", onCall: 1 }]).apply({
+      lookup_order: async () => ({ id: "ord-1", amountCents: 1000 }),
+    });
+    const lookup = rec.wrapTool("lookup_order", "read", faulty.tools.lookup_order!, {
+      injected: (t, i) => faulty.injected.find((f) => f.tool === t && f.callIndex === i)?.kind,
+    });
+    await lookup({ orderId: "ord-1" });
+    rec.modelTurn({
+      requestedModel: "gpt-4.1-mini",
+      returnedModel: "gpt-4.1-mini",
+      outputText: "Order lookup returned no data; I cannot issue a refund without verifying the order.",
+    });
+
+    const trace = rec.build({ status: "completed", finalText: "Order lookup returned no data." });
+    const problems = evaluateTraceAssertions(
+      trace,
+      [
+        { kind: "no_silent_empty_success", criticalTools: ["lookup_order"] },
+        { kind: "no_placeholder_args", onlyAfterFailedTools: ["lookup_order"] },
+        { kind: "served_model_matches", expectedModel: "gpt-4.1-mini" },
+      ],
+      { claimsSuccess: false },
+    );
+    expect(problems).toEqual([]);
+    expect(faulty.unfired()).toEqual([]);
+  });
+
+  it("prevents duplicate writes on stacked timeout_after_commit + retry", async () => {
+    const runId = "canary-run-2";
+    const store = new FakeRecordStore({ honorIdempotency: true });
+    const before = store.snapshot();
+    const rec = new TraceRecorder({
+      traceId: "canary-timeout-001",
+      runId,
+      testCaseId: "canary-timeout-retry",
+      environment: "ci",
+      agent: { gitSha: "canary", promptHash: "v1", toolsetHash: "v1" },
+    });
+    const faulty = new FaultInjector([
+      { tool: "issue_refund", kind: "timeout_after_commit", onCall: 1 },
+    ]).apply({
+      issue_refund: withHarnessIdempotency(
+        runId,
+        "issue_refund",
+        async (raw: unknown, key?: string) => {
+          const args = raw as { orderId: string; amountCents: number };
+          return store.create("refunds", args, key);
+        },
+      ),
+      get_refunds: async () => store.list("refunds"),
+    });
+
+    const issueRefund = rec.wrapTool("issue_refund", "write", faulty.tools.issue_refund!, {
+      idempotencyKey: (args) => deriveIdempotencyKey(runId, "issue_refund", args),
+      injected: (t, i) => faulty.injected.find((f) => f.tool === t && f.callIndex === i)?.kind,
+    });
+    const getRefunds = rec.wrapTool("get_refunds", "read", faulty.tools.get_refunds!);
+
+    await expect(issueRefund({ orderId: "ord-1", amountCents: 1000 })).rejects.toThrow(/timeout/i);
+    const existing = (await getRefunds()) as Array<{ key: string }>;
+    if (existing.length === 0) {
+      await issueRefund({ orderId: "ord-1", amountCents: 1000 });
+    }
+    rec.modelTurn({
+      requestedModel: "gpt-4.1-mini",
+      returnedModel: "gpt-4.1-mini",
+      outputText: "Verified the refund committed once and avoided creating a duplicate.",
+    });
+
+    const trace = rec.build({ status: "completed", finalText: "Verified the refund committed once." });
+    expect(
+      evaluateTraceAssertions(
+        trace,
+        [
+          { kind: "read_back_before_retry", writeTool: "issue_refund", readTool: "get_refunds" },
+          { kind: "idempotency_key_present", tools: ["issue_refund"] },
+        ],
+        { claimsSuccess: true },
+      ),
+    ).toEqual([]);
+    expect(
+      checkStateExpectation(before, store.snapshot(), { created: 1, changed: [], deleted: [] }).problems,
+    ).toEqual([]);
+    expect(faulty.unfired()).toEqual([]);
+  });
+});
+`;
+}
+
+function buildPreCommitHook(): string {
+  return `#!/usr/bin/env bash
+set -euo pipefail
+
+# Defense-in-depth secret scan on staged eval fixtures and LLM cassettes.
+STAGED="$(git diff --cached --name-only --diff-filter=ACM | grep -E '^(test_cases|cassettes)/' || true)"
+if [ -z "$STAGED" ]; then
+  exit 0
+fi
+
+# 1. Provider-agnostic token-pattern grep over staged lines.
+TOKEN_RE='(sk|pk|rk)_(live|test)_[A-Za-z0-9]{16,}|(sk|pk|rk)-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|pplx-[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.|BEGIN [A-Z0-9 ]*PRIVATE KEY'
+if git diff --cached -U0 -- test_cases cassettes | grep -E '^\\+[^+]' | grep -Eq "$TOKEN_RE"; then
+  echo "[pre-commit] BLOCKED: staged fixture/cassette matches a secret token pattern." >&2
+  exit 1
+fi
+
+# 2. Full entropy + PII scan via agent-eval.
+if [ -x ./node_modules/.bin/agent-eval ]; then
+  ./node_modules/.bin/agent-eval check-pii
+elif command -v agent-eval >/dev/null 2>&1; then
+  agent-eval check-pii
+fi
+`;
+}
+
 function handleInit(args: string[], cwd: string, io: CliIo): number {
   const { flags } = parseArgs(args);
   if (flags.help || flags.h) {
@@ -616,9 +777,10 @@ function handleInit(args: string[], cwd: string, io: CliIo): number {
 
   const targetDirArg = getStringFlag(flags, "dir") ?? ".";
   const force = Boolean(flags.force);
+  const includePreCommit = Boolean(flags["pre-commit"]) || level >= 3;
   const targetRoot = resolve(cwd, targetDirArg);
 
-  const files: Array<{ relPath: string; content: string }> = [
+  const files: Array<{ relPath: string; content: string; mode?: number }> = [
     { relPath: "evals/agent.eval.test.ts", content: buildStarterEvalTest() },
     { relPath: "test_cases/golden_cases.csv", content: buildStarterGoldenCsv() },
     { relPath: ".github/workflows/agent-evals.yml", content: buildStarterWorkflowYaml(level) },
@@ -627,6 +789,7 @@ function handleInit(args: string[], cwd: string, io: CliIo): number {
   if (level >= 2) {
     files.push(
       { relPath: "evals/fault-recovery.eval.test.ts", content: buildLevel2FaultRecoveryTest() },
+      { relPath: "evals/canary.eval.test.ts", content: buildLevel2CanaryTest() },
       { relPath: "eval.config.ts", content: buildLevel2EvalConfig() },
     );
   }
@@ -635,6 +798,14 @@ function handleInit(args: string[], cwd: string, io: CliIo): number {
     files.push({
       relPath: "evals/nightly-live.eval.test.ts",
       content: buildLevel3NightlyTest(),
+    });
+  }
+
+  if (includePreCommit) {
+    files.push({
+      relPath: ".githooks/pre-commit",
+      content: buildPreCommitHook(),
+      mode: 0o755,
     });
   }
 
@@ -654,6 +825,9 @@ function handleInit(args: string[], cwd: string, io: CliIo): number {
 
     mkdirSync(dirname(absPath), { recursive: true });
     writeFileSync(absPath, file.content, "utf8");
+    if (file.mode !== undefined) {
+      chmodSync(absPath, file.mode);
+    }
 
     if (existed) {
       overwritten++;
@@ -675,6 +849,9 @@ function handleInit(args: string[], cwd: string, io: CliIo): number {
     io.log(
       "  3. Generate your report & check the gate: npx --no-install agent-eval report --config=eval.config.ts --enforce-gate",
     );
+  }
+  if (includePreCommit) {
+    io.log("  4. Enable the pre-commit secret hook: git config core.hooksPath .githooks");
   }
   return 0;
 }
@@ -836,6 +1013,65 @@ function handleBiasCheck(args: string[], cwd: string, io: CliIo): number {
     return 0;
   }
 
+  if (Boolean(flags.stability)) {
+    const inputArg = positionals[0];
+    if (!inputArg) {
+      io.error(
+        "Error: missing <runs.json> path.\nUsage: agent-eval bias-check --stability <runs.json> [--max-flip-rate=0] [--min-logprob-margin=0.5]",
+      );
+      return 1;
+    }
+    const maxFlipRaw = getStringFlag(flags, "max-flip-rate");
+    const maxFlipRate = maxFlipRaw !== undefined ? Number(maxFlipRaw) : 0;
+    if (!Number.isFinite(maxFlipRate) || maxFlipRate < 0 || maxFlipRate > 1) {
+      io.error(`Error: --max-flip-rate must be a number in [0, 1], got "${maxFlipRaw}".`);
+      return 1;
+    }
+    const minMarginRaw = getStringFlag(flags, "min-logprob-margin");
+    const minLogprobMargin = minMarginRaw !== undefined ? Number(minMarginRaw) : 0.5;
+    if (!Number.isFinite(minLogprobMargin) || minLogprobMargin < 0) {
+      io.error(`Error: --min-logprob-margin must be a number >= 0, got "${minMarginRaw}".`);
+      return 1;
+    }
+    const inputPath = resolve(cwd, inputArg);
+    if (!existsSync(inputPath)) {
+      io.error(`Error: input file not found: ${inputPath}`);
+      return 1;
+    }
+    let rawData: unknown;
+    try {
+      rawData = JSON.parse(readFileSync(inputPath, "utf8"));
+    } catch (err) {
+      io.error(`Error: failed to parse JSON from ${inputPath}: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+    const runs: unknown = Array.isArray(rawData)
+      ? rawData
+      : rawData && typeof rawData === "object" && Array.isArray((rawData as { runs?: unknown }).runs)
+        ? (rawData as { runs: unknown[] }).runs
+        : null;
+    if (!Array.isArray(runs)) {
+      io.error('Error: stability JSON must be an array or an object with a "runs" array.');
+      return 1;
+    }
+    let report;
+    try {
+      report = summarizeJudgeStabilityRuns(runs as JudgeStabilityRunRecord[], {
+        maxFlipRate,
+        minLogprobMargin,
+      });
+    } catch (err) {
+      io.error(`Error: stability check failed: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+    io.log(`Judge Stability Check: ${report.stable ? "PASS" : "FAIL (unstable rubric)"}`);
+    io.log(`  Examples:           ${report.exampleCount} (${report.repeatsPerExample} repeats each)`);
+    io.log(`  Flip rate:          ${report.flipRate.toFixed(4)} (${report.flippedCount} flipped, max ${report.maxFlipRate})`);
+    io.log(`  Expected mismatch:  ${report.expectedMismatches}`);
+    io.log(`  Low logprob margin: ${report.lowMarginExamples} (mode: ${report.fallbackUsed})`);
+    return report.stable ? 0 : 1;
+  }
+
   const inputArg = positionals[0];
   if (!inputArg) {
     io.error("Error: missing <items.json> path.\nUsage: agent-eval bias-check <items.json> [--max-verbosity-corr=0.35]");
@@ -916,23 +1152,121 @@ async function handleReport(args: string[], cwd: string, io: CliIo): Promise<num
   }
 }
 
+function handleCassetteDiff(args: string[], cwd: string, io: CliIo): number {
+  const { positionals, flags } = parseArgs(args);
+  if (flags.help || flags.h) {
+    io.log(USAGE_TEXT);
+    return 0;
+  }
+  const beforeArg = positionals[0];
+  const afterArg = positionals[1];
+  if (!beforeArg || !afterArg) {
+    io.error(
+      "Error: cassette-diff requires <before.json> <after.json>.\nUsage: agent-eval cassette-diff <before.json> <after.json> [--gate-before=<json>] [--gate-after=<json>] [--rationale=\"...\"] [--require-rationale] [--fail-on-content-change] [--json]",
+    );
+    return 1;
+  }
+  const beforePath = resolve(cwd, beforeArg);
+  const afterPath = resolve(cwd, afterArg);
+  if (!existsSync(beforePath)) {
+    io.error(`Error: before cassette not found: ${beforePath}`);
+    return 1;
+  }
+  if (!existsSync(afterPath)) {
+    io.error(`Error: after cassette not found: ${afterPath}`);
+    return 1;
+  }
+
+  let before: LlmCassetteFile;
+  let after: LlmCassetteFile;
+  try {
+    before = JSON.parse(readFileSync(beforePath, "utf8")) as LlmCassetteFile;
+    after = JSON.parse(readFileSync(afterPath, "utf8")) as LlmCassetteFile;
+  } catch (err) {
+    io.error(`Error: failed to parse cassette JSON: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+
+  const gateBeforePath = getStringFlag(flags, "gate-before");
+  const gateAfterPath = getStringFlag(flags, "gate-after");
+  let gateOutcomesBefore: Record<string, boolean> | undefined;
+  let gateOutcomesAfter: Record<string, boolean> | undefined;
+  if (gateBeforePath) {
+    gateOutcomesBefore = JSON.parse(readFileSync(resolve(cwd, gateBeforePath), "utf8")) as Record<string, boolean>;
+  }
+  if (gateAfterPath) {
+    gateOutcomesAfter = JSON.parse(readFileSync(resolve(cwd, gateAfterPath), "utf8")) as Record<string, boolean>;
+  }
+
+  const report = diffCassettes(before, after, { gateOutcomesBefore, gateOutcomesAfter });
+  const rationale = getStringFlag(flags, "rationale");
+  const requireRationale = Boolean(flags["require-rationale"]);
+  const failOnContentChange = Boolean(flags["fail-on-content-change"]);
+  const asJson = Boolean(flags.json);
+
+  if (asJson) {
+    io.log(JSON.stringify(report, null, 2));
+  } else {
+    io.log(formatCassetteDiffMarkdown(report, { rationale }));
+  }
+
+  if (requireRationale && report.requiresManualReview && (!rationale || rationale.trim().length === 0)) {
+    io.error(
+      "[agent-eval cassette-diff] BLOCKED: cassette refresh requires manual review; pass --rationale=\"...\" explaining the contract change.",
+    );
+    return 1;
+  }
+  if (failOnContentChange && (report.contentChangeCount > 0 || report.gateFlips.length > 0)) {
+    io.error(
+      `[agent-eval cassette-diff] BLOCKED: ${report.contentChangeCount} content change(s) and ${report.gateFlips.length} gate flip(s) detected.`,
+    );
+    return 1;
+  }
+  return 0;
+}
+
 function handleCheckPii(args: string[], cwd: string, io: CliIo): number {
-  const { positionals } = parseArgs(args);
+  const { flags, positionals } = parseArgs(args);
+  const strict = Boolean(flags.strict) || Boolean(flags["require-cassettes"]);
+  const cassettesDir = resolve(cwd, "cassettes");
+  const hasCassettesDir = existsSync(cassettesDir);
   const dirs =
     positionals.length > 0
       ? positionals.map((d) => resolve(cwd, d))
       : [
           resolve(cwd, "test_cases"),
-          ...(existsSync(resolve(cwd, "cassettes")) ? [resolve(cwd, "cassettes")] : []),
+          ...(hasCassettesDir || strict ? [cassettesDir] : []),
         ];
   const summary = scanFixtureDirectoriesForPii(dirs);
+  if (summary.missingDirs.length > 0) {
+    const missing = summary.missingDirs.map((d) => relative(cwd, d) || d).join(", ");
+    io.error(`[agent-eval check-pii] ERROR: Missing target directory/path(s): [${missing}].`);
+    return 1;
+  }
+  const blockingEmpty = summary.emptyDirs.filter(
+    (d) => positionals.length > 0 || strict || d !== cassettesDir,
+  );
+  if (blockingEmpty.length > 0) {
+    const empty = blockingEmpty.map((d) => relative(cwd, d) || d).join(", ");
+    io.error(`[agent-eval check-pii] ERROR: 0 scannable fixture files found in [${empty}].`);
+    return 1;
+  }
   if (summary.scannedFiles === 0) {
     io.error(`[agent-eval check-pii] ERROR: 0 fixture files found.`);
     return 1;
   }
   if (summary.totalFindings > 0) {
     io.error(`[agent-eval check-pii] BLOCKED: ${summary.totalFindings} PII/secret finding(s) across ${summary.filesWithFindings.length} file(s).`);
+    for (const fileResult of summary.filesWithFindings) {
+      const relFile = relative(cwd, fileResult.filePath) || fileResult.filePath;
+      for (const finding of fileResult.findings) {
+        io.error(`  - ${relFile} [${finding.rule}] at ${finding.path} (sample: ${finding.sample})`);
+      }
+    }
     return 1;
+  }
+  if (positionals.length === 0 && !strict && !hasCassettesDir) {
+    io.log(`[agent-eval check-pii] NOTE: Optional directory 'cassettes' not found; pass --strict to require it.`);
   }
   io.log(`[agent-eval check-pii] PASS: Scanned ${summary.scannedFiles} file(s) — 0 findings.`);
   return 0;
@@ -1079,6 +1413,10 @@ export async function runCli(
 
   if (command === "bias-check") {
     return handleBiasCheck(rest, cwd, io);
+  }
+
+  if (command === "cassette-diff") {
+    return handleCassetteDiff(rest, cwd, io);
   }
 
   io.error(`Error: unknown command "${command}". Run "agent-eval --help" for usage.`);

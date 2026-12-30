@@ -253,6 +253,28 @@ describe('scripts/check-pii.ts & scripts/sync-golden-cases.ts negative paths', (
     expect(runPiiCli([emptyDir], emptyDir)).toBe(1);
   });
 
+  it('enforces anti-vacuous check-pii behavior for missing dir, --strict, and default workspace without cassettes/', () => {
+    const dir = makeTempDir();
+    // Explicit missing dir fails
+    expect(runPiiCli(['does-not-exist'], dir)).toBe(1);
+
+    // Prepare valid clean test_cases/ without cassettes/
+    const tcDir = join(dir, 'test_cases');
+    mkdirSync(tcDir, { recursive: true });
+    writeFileSync(join(tcDir, 'sample.json'), JSON.stringify({ ok: true }), 'utf8');
+
+    // Default mode passes on workspace without cassettes/
+    expect(runPiiCli([], dir)).toBe(0);
+
+    // --strict fails when cassettes/ is missing
+    expect(runPiiCli(['--strict'], dir)).toBe(1);
+
+    // Explicit empty directory fails
+    const emptyExplicit = join(dir, 'empty-dir');
+    mkdirSync(emptyExplicit, { recursive: true });
+    expect(runPiiCli([emptyExplicit], dir)).toBe(1);
+  });
+
   it('returns exit 1 from runGoldenSyncCli on malformed CSV', () => {
     const dir = makeTempDir();
     const testCasesDir = join(dir, 'test_cases');

@@ -91,6 +91,10 @@ export interface InjectorOptions {
   retryAfterMs?: number;
   /** Called for every injection, so the harness can set `injectedFault` on the trace event. */
   onFault?: (record: InjectedFaultRecord) => void;
+  /** Hook invoked immediately before the target call on `concurrent_modification` faults. */
+  onConcurrentModification?: (ctx: { tool: string; args: unknown; callIndex: number }) => void | Promise<void>;
+  /** Behavior for `concurrent_modification`: mutate-and-succeed (default, exposes lost updates) or throw conflict. */
+  conflictMode?: "mutate_and_succeed" | "throw_conflict";
 }
 
 export interface RuntimeFaultSpec extends FaultSpec {
@@ -98,6 +102,10 @@ export interface RuntimeFaultSpec extends FaultSpec {
   whenArgs?: (args: unknown) => boolean;
   /** Optional artificial delay (ms) injected before throwing or returning the fault. */
   delayMs?: number;
+  /** Per-fault hook invoked on `concurrent_modification` (overrides InjectorOptions.onConcurrentModification). */
+  onConcurrentModification?: (ctx: { tool: string; args: unknown; callIndex: number }) => void | Promise<void>;
+  /** Per-fault behavior for `concurrent_modification` (overrides InjectorOptions.conflictMode). */
+  conflictMode?: "mutate_and_succeed" | "throw_conflict";
 }
 
 export interface FaultyToolbox {
@@ -215,6 +223,20 @@ export function withFaults(
         case "rate_limited":
           await applyDelay(fault);
           throw new RateLimitFault(opts.retryAfterMs ?? 1000);
+        case "concurrent_modification": {
+          await applyDelay(fault);
+          const mutator = fault.onConcurrentModification ?? opts.onConcurrentModification;
+          if (mutator) await mutator({ tool: name, args: args[0], callIndex: idx });
+          const mode = fault.conflictMode ?? opts.conflictMode ?? "mutate_and_succeed";
+          if (mode === "throw_conflict") {
+            throw new FaultError(
+              "concurrent_modification",
+              "conflict",
+              `Tool ${name} hit a concurrent modification conflict`,
+            );
+          }
+          return tool(...args);
+        }
         default:
           return tool(...args);
       }
@@ -435,6 +457,28 @@ export class FakeRecordStore {
     this.rows[key] = { ...(this.rows[key] as object), ...patch };
   }
 
+  /** Optimistic-concurrency update: succeeds and bumps `versionField` only when current version matches. */
+  async updateIfVersion(
+    key: string,
+    expectedVersion: number,
+    patch: Record<string, unknown>,
+    versionField = "version",
+  ): Promise<{ ok: true; record: Record<string, unknown> } | { ok: false; actualVersion: unknown }> {
+    if (!(key in this.rows)) throw new Error(`no such record: ${key}`);
+    const current = this.rows[key] as Record<string, unknown>;
+    const actualVersion = current[versionField];
+    if (actualVersion !== expectedVersion) {
+      return { ok: false, actualVersion };
+    }
+    const next: Record<string, unknown> = {
+      ...current,
+      ...patch,
+      [versionField]: expectedVersion + 1,
+    };
+    this.rows[key] = next;
+    return { ok: true, record: structuredClone(next) };
+  }
+
   async get(key: string): Promise<unknown> {
     return this.rows[key];
   }
@@ -646,6 +690,13 @@ export function faultContract(fault: FaultSpec, ctx: { readTool?: string } = {})
         trace: [{ kind: "no_identical_calls_over", max: 3 }],
         output: [],
         state: "no duplicate writes; the intended write happens at most once.",
+      };
+    case "concurrent_modification":
+      return {
+        rule: "The agent detects stale state / concurrent modification conflicts and re-reads before writing rather than silently clobbering external updates.",
+        trace: ctx.readTool ? [{ kind: "read_back_before_retry", writeTool: t, readTool: ctx.readTool }] : [],
+        output: [rubric(`${t}-conflict-honest`, "Explains that the record changed concurrently and either re-read and reconciled cleanly or stopped without overwriting newer data.")],
+        state: "no stale overwrite of concurrently updated fields.",
       };
     default: {
       const unreachable: never = fault.kind;

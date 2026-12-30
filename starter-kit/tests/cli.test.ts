@@ -195,6 +195,7 @@ describe("agent-eval CLI", () => {
             skipLibCheck: true,
             paths: {
               "production-agent-testing-kit": [resolve(KIT_ROOT, "src/index.ts")],
+              "production-agent-testing-kit/faults": [resolve(KIT_ROOT, "src/entries/faults.ts")],
               "production-agent-testing-kit/grading": [resolve(KIT_ROOT, "src/entries/grading.ts")],
               "production-agent-testing-kit/ci": [resolve(KIT_ROOT, "src/entries/ci.ts")],
             },
@@ -209,6 +210,7 @@ describe("agent-eval CLI", () => {
         `export default {
   resolve: {
     alias: {
+      "production-agent-testing-kit/faults": ${JSON.stringify(resolve(KIT_ROOT, "src/entries/faults.ts"))},
       "production-agent-testing-kit/grading": ${JSON.stringify(resolve(KIT_ROOT, "src/entries/grading.ts"))},
       "production-agent-testing-kit/ci": ${JSON.stringify(resolve(KIT_ROOT, "src/entries/ci.ts"))},
       "production-agent-testing-kit": ${JSON.stringify(resolve(KIT_ROOT, "src/index.ts"))},
@@ -230,8 +232,8 @@ describe("agent-eval CLI", () => {
         { cwd, encoding: "utf8" },
       );
 
-      expect(vitestOutput).toContain("3 passed");
-      expect(vitestOutput).toContain("7 passed");
+      expect(vitestOutput).toContain("4 passed");
+      expect(vitestOutput).toContain("9 passed");
     }, 30_000);
   });
 
@@ -722,6 +724,122 @@ describe("agent-eval CLI", () => {
 
       const tJudgeStrict = createTestIo();
       expect(await runCli(["check-judge", "--require-human-labels"], cwd, tJudgeStrict.io)).toBe(1);
+    });
+
+    it("runs cassette-diff (pass, --require-rationale block, --fail-on-content-change block, --json)", async () => {
+      const cwd = makeTempDir();
+      const mkCassette = (outputText: string, inputTokens: number) => ({
+        schemaVersion: 1,
+        entries: {
+          k1: {
+            key: "k1",
+            recordedAt: "2026-12-30T00:00:00.000Z",
+            requestSummary: { model: "gpt-4o", temperature: 0, messageCount: 1, promptPreview: "hi" },
+            response: {
+              outputText,
+              toolCalls: [],
+              finishReason: "stop",
+              model: "gpt-4o",
+              usage: { inputTokens, outputTokens: 5 },
+            },
+            estimatedCostUsd: 0.001,
+          },
+        },
+      });
+      writeFileSync(join(cwd, "before.json"), JSON.stringify(mkCassette("hello", 10)), "utf8");
+      writeFileSync(join(cwd, "after-content.json"), JSON.stringify(mkCassette("changed", 10)), "utf8");
+      writeFileSync(join(cwd, "after-meta.json"), JSON.stringify(mkCassette("hello", 20)), "utf8");
+
+      // Metadata-only diff passes with --require-rationale and --fail-on-content-change
+      const tPass = createTestIo();
+      expect(
+        await runCli(
+          ["cassette-diff", "before.json", "after-meta.json", "--require-rationale", "--fail-on-content-change"],
+          cwd,
+          tPass.io,
+        ),
+      ).toBe(0);
+      expect(tPass.stdout()).toContain("metadata-only");
+
+      // Content change blocked by --require-rationale without rationale
+      const tReqBlock = createTestIo();
+      expect(
+        await runCli(["cassette-diff", "before.json", "after-content.json", "--require-rationale"], cwd, tReqBlock.io),
+      ).toBe(1);
+      expect(tReqBlock.stderr()).toContain("--rationale");
+
+      // Content change passes --require-rationale when rationale supplied
+      const tReqPass = createTestIo();
+      expect(
+        await runCli(
+          ["cassette-diff", "before.json", "after-content.json", "--require-rationale", "--rationale=Approved copy update"],
+          cwd,
+          tReqPass.io,
+        ),
+      ).toBe(0);
+      expect(tReqPass.stdout()).toContain("Approved copy update");
+
+      // --fail-on-content-change blocks even with rationale
+      const tContentBlock = createTestIo();
+      expect(
+        await runCli(
+          ["cassette-diff", "before.json", "after-content.json", "--fail-on-content-change", "--rationale=Still blocked"],
+          cwd,
+          tContentBlock.io,
+        ),
+      ).toBe(1);
+      expect(tContentBlock.stderr()).toContain("content change");
+
+      // --json outputs machine-readable diff
+      const tJson = createTestIo();
+      expect(
+        await runCli(["cassette-diff", "before.json", "after-content.json", "--json"], cwd, tJson.io),
+      ).toBe(0);
+      const parsed = JSON.parse(tJson.stdout()) as { contentChangeCount: number; requiresManualReview: boolean };
+      expect(parsed.contentChangeCount).toBeGreaterThanOrEqual(1);
+      expect(parsed.requiresManualReview).toBe(true);
+    });
+
+    it("runs bias-check --stability, init --level=2 --pre-commit, and fails check-pii on missing explicit dir", async () => {
+      const cwd = makeTempDir();
+
+      // bias-check --stability PASS
+      const stableFile = join(cwd, "stable-runs.json");
+      writeFileSync(
+        stableFile,
+        JSON.stringify([
+          { id: "ex-1", expectedPassed: true, runs: [{ passed: true, logprobMargin: 1.5 }, { passed: true, logprobMargin: 1.4 }] },
+        ]),
+        "utf8",
+      );
+      const tStable = createTestIo();
+      expect(await runCli(["bias-check", "--stability", stableFile], cwd, tStable.io)).toBe(0);
+      expect(tStable.stdout()).toContain("PASS");
+
+      // bias-check --stability FAIL
+      const unstableFile = join(cwd, "unstable-runs.json");
+      writeFileSync(
+        unstableFile,
+        JSON.stringify({
+          runs: [{ id: "ex-2", expectedPassed: true, runs: [{ passed: true }, { passed: false }] }],
+        }),
+        "utf8",
+      );
+      const tUnstable = createTestIo();
+      expect(await runCli(["bias-check", "--stability", unstableFile], cwd, tUnstable.io)).toBe(1);
+      expect(tUnstable.stdout()).toContain("FAIL");
+
+      // init --level=2 --pre-commit creates canary suite and pre-commit hook
+      const scaffoldDir = makeTempDir();
+      const tInit = createTestIo();
+      expect(await runCli(["init", "--dir=.", "--level=2", "--pre-commit"], scaffoldDir, tInit.io)).toBe(0);
+      expect(existsSync(join(scaffoldDir, "evals/canary.eval.test.ts"))).toBe(true);
+      expect(existsSync(join(scaffoldDir, "evals/fault-recovery.eval.test.ts"))).toBe(true);
+      expect(existsSync(join(scaffoldDir, ".githooks/pre-commit"))).toBe(true);
+
+      // check-pii fails on missing explicit directory
+      const tMissing = createTestIo();
+      expect(await runCli(["check-pii", "nonexistent-fixtures"], cwd, tMissing.io)).toBe(1);
     });
   });
 });

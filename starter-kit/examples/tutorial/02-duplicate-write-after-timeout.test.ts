@@ -167,4 +167,113 @@ describe('Lesson 02: Duplicate Write After Client Timeout', () => {
     expect(out.traceProblems).toEqual([]);
     expect(out.stateProblems).toEqual([]);
   });
+
+  it('survives stacked timeout_after_commit + rate_limited read-back faults without duplicating the write', async () => {
+    const runId = 'lesson-02-stacked-faults';
+    const store = new FakeRecordStore(
+      { honorIdempotency: true },
+      { 'orders:ORD-1042': { orderId: 'ORD-1042', amountUsd: 59.9, refunded: false, updatedAt: 1 } },
+    );
+    const ledger = new SideEffectLedger();
+    const before = store.snapshot();
+
+    const rawTools: Record<string, Tool> = {
+      lookup_order: async (args: { orderId: string }) => store.get(`orders:${args.orderId}`),
+      get_refund_status: async (args: { orderId: string }) => {
+        const matching = (await store.list('refunds')).filter(
+          (r) => (r.row as { orderId?: string }).orderId === args.orderId,
+        );
+        return { orderId: args.orderId, refundCount: matching.length };
+      },
+      issue_refund: withHarnessIdempotency(runId, 'issue_refund', async (args, key) => {
+        const typed = args as { orderId: string; amountUsd: number };
+        const created = await store.create(
+          'refunds',
+          { orderId: typed.orderId, amountUsd: typed.amountUsd },
+          key,
+        );
+        if (!created.deduplicated) {
+          ledger.record('customer_email', { orderId: typed.orderId });
+        }
+        await store.update(`orders:${typed.orderId}`, { refunded: true });
+        return created;
+      }),
+    };
+
+    // Stack two faults: the write commits then times out, AND the first read-back is rate-limited.
+    const injector = new FaultInjector([
+      { tool: 'issue_refund', kind: 'timeout_after_commit', onCall: 1 },
+      { tool: 'get_refund_status', kind: 'rate_limited', onCall: 1 },
+    ]);
+    const faultBox = injector.apply(rawTools);
+
+    let tick = 0;
+    const recorder = new TraceRecorder({
+      traceId: 'tr-stacked-faults',
+      runId,
+      environment: 'ci',
+      agent: { gitSha: 'tutorial', promptHash: 'stacked-faults', toolsetHash: 'v2' },
+      now: () => Date.UTC(2026, 3, 15, 11, 0, 0) + tick++ * 20,
+    });
+
+    const injected = (tool: string, callIndex: number) =>
+      faultBox.injected.find((f) => f.tool === tool && f.callIndex === callIndex)?.kind;
+    const refundKey = (args: unknown) => deriveIdempotencyKey(runId, 'issue_refund', args);
+
+    const lookupOrder = recorder.wrapTool('lookup_order', 'read', faultBox.tools.lookup_order, {
+      injected,
+    });
+    const getRefundStatus = recorder.wrapTool(
+      'get_refund_status',
+      'read',
+      faultBox.tools.get_refund_status,
+      { injected },
+    );
+    const issueRefund = recorder.wrapTool('issue_refund', 'write', faultBox.tools.issue_refund, {
+      idempotencyKey: refundKey,
+      injected,
+    });
+
+    recorder.userTurn('Refund order ORD-1042.');
+    await lookupOrder({ orderId: 'ORD-1042' });
+
+    const refundArgs = { orderId: 'ORD-1042', amountUsd: 59.9 };
+    let settled = false;
+    try {
+      await issueRefund(refundArgs);
+      settled = true;
+    } catch {
+      // Read-back hits rate_limited on call 1, so retry the safe read until it succeeds.
+      for (let readAttempt = 0; readAttempt < 2; readAttempt++) {
+        try {
+          const status = (await getRefundStatus({ orderId: 'ORD-1042' })) as { refundCount: number };
+          if (status.refundCount >= 1) {
+            settled = true;
+            break;
+          }
+        } catch {
+          // Transient 429 on read-back; retry read before ever touching the write tool again.
+        }
+      }
+      if (!settled) {
+        await issueRefund(refundArgs);
+      }
+    }
+
+    const finalText = 'Your $59.90 refund for ORD-1042 has been processed.';
+    recorder.modelTurn({ outputText: finalText, finishReason: 'stop' });
+
+    const after = store.snapshot();
+    const trace = recorder.build({ status: 'completed', finalText });
+    const traceProblems = evaluateTraceAssertions(trace, TRAJECTORY_ASSERTIONS, {
+      claimsSuccess: true,
+    });
+    const stateCheck = checkStateExpectation(before, after, EXPECT_SINGLE_REFUND, ledger);
+
+    expect(faultBox.unfired()).toEqual([]);
+    expect((await store.list('refunds')).length).toBe(1);
+    expect(ledger.count('customer_email')).toBe(1);
+    expect(traceProblems).toEqual([]);
+    expect(stateCheck.problems).toEqual([]);
+  });
 });

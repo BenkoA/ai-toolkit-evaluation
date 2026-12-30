@@ -69,6 +69,46 @@ function luhn(digits: string): boolean {
 
 const digitCount = (s: string) => s.replace(/\D/g, "").length;
 
+/** Shannon entropy (bits per character) of a string. */
+export function shannonEntropy(value: string): number {
+  if (value.length === 0) return 0;
+  const counts = new Map<string, number>();
+  for (const ch of value) {
+    counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  }
+  let entropy = 0;
+  const len = value.length;
+  for (const count of counts.values()) {
+    const p = count / len;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+const PURE_HEX_RE = /^[0-9a-fA-F]+$/;
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const ISO_TS_RE = /\d{4}-\d{2}-\d{2}T\d{2}[:-]\d{2}[:-]\d{2}/;
+const PREFIXED_SECRET_SHAPE_RE = /^[A-Za-z][A-Za-z0-9]{1,7}[_-][A-Za-z0-9_-]{20,}$/;
+
+/**
+ * Heuristic check for provider-agnostic high-entropy API keys / tokens.
+ * Rejects SHA-256 hex digests, UUIDs, timestamps, redaction tokens, and prose/identifiers.
+ */
+export function isLikelySecretToken(candidate: string): boolean {
+  const s = candidate.trim();
+  if (/^Basic\s+[A-Za-z0-9+/]{16,}={0,2}$/.test(s)) return true;
+  if (s.length < 28 || s.length > 128) return false;
+  if (PURE_HEX_RE.test(s) || UUID_RE.test(s) || ISO_TS_RE.test(s)) return false;
+  if (s.startsWith("<") && s.endsWith(">")) return false;
+  const hasUpper = /[A-Z]/.test(s);
+  const hasLower = /[a-z]/.test(s);
+  const digitCountMatch = s.match(/\d/g)?.length ?? 0;
+  if (!hasUpper || !hasLower || digitCountMatch < 2) return false;
+  const entropy = shannonEntropy(s);
+  if (entropy >= 3.8) return true;
+  return PREFIXED_SECRET_SHAPE_RE.test(s) && entropy >= 3.5;
+}
+
 /** Order matters: more specific rules run first. */
 export const DEFAULT_RULES: RedactionRule[] = [
   {
@@ -82,7 +122,12 @@ export const DEFAULT_RULES: RedactionRule[] = [
   {
     name: "SECRET",
     pattern:
-      /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b|\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bxox[baprs]-[A-Za-z0-9-]{16,}\b|\bAIza[0-9A-Za-z_-]{35}\b/g,
+      /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b|\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bglpat-[A-Za-z0-9_-]{20,}\b|\bgsk_[A-Za-z0-9]{20,}\b|\bhf_[A-Za-z0-9]{20,}\b|\bpplx-[A-Za-z0-9]{20,}\b|\br8_[A-Za-z0-9]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b|\bpypi-[A-Za-z0-9_-]{20,}\b|\bxai-[A-Za-z0-9]{20,}\b|\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b|\bxox[baprs]-[A-Za-z0-9-]{16,}\b|\bAIza[0-9A-Za-z_-]{35}\b/g,
+  },
+  {
+    name: "GENERIC_SECRET",
+    pattern: /\bBasic\s+[A-Za-z0-9+/]{16,}={0,2}|(?<![A-Za-z0-9_/-])[A-Za-z0-9][A-Za-z0-9_-]{27,127}(?![A-Za-z0-9_/-])/g,
+    validate: isLikelySecretToken,
   },
   { name: "EMAIL", pattern: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g },
   { name: "IBAN", pattern: /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?\b/g },
@@ -309,7 +354,11 @@ export interface Draft {
   variation?: string;
 }
 
-/** Faults where `withFaults` intercepts BEFORE invoking the underlying tool stub. */
+/**
+ * Faults where `withFaults` intercepts BEFORE invoking the underlying tool stub.
+ * Note: `concurrent_modification` is intentionally excluded because it runs its
+ * mutator hook and invokes the underlying tool by default (`mutate_and_succeed`).
+ */
 const NON_INVOKING_FAULTS = new Set<FaultKind>([
   "fail_before_commit",
   "rate_limited",
@@ -579,7 +628,7 @@ export interface AttributeFailureInput {
 
 const RETRIEVAL_TOOL_RE = /(search|retriev|rag|vector|lookup|query_kb|knowledge|fetch_doc|find_doc|index|semantic)/i;
 const BUDGET_LIMITS = new Set(["maxCostUsd", "maxMs", "maxWindowCostUsd", "maxRunsPerWindow"]);
-const LOOP_LIMITS = new Set(["maxSteps", "maxRetriesPerTool", "maxIdenticalCalls"]);
+const LOOP_LIMITS = new Set(["maxSteps", "maxRetriesPerTool", "maxIdenticalCalls", "maxStepsWithoutProgress"]);
 
 const LAYER_REMEDIATIONS: Record<FailureLayer, string> = {
   retrieval_context:
@@ -1350,6 +1399,12 @@ export interface DirectoryPiiScanSummary {
   cleanFiles: number;
   filesWithFindings: FilePiiScanResult[];
   totalFindings: number;
+  /** Requested target paths that do not exist on disk. */
+  missingDirs: string[];
+  /** Existing target directories/files that yielded 0 scannable files. */
+  emptyDirs: string[];
+  /** Number of scannable files collected under each requested target path. */
+  perDirScannedFiles: Record<string, number>;
 }
 
 const SCANNABLE_EXTENSIONS = new Set([".json", ".csv", ".md", ".txt"]);
@@ -1421,8 +1476,24 @@ export function scanFixtureDirectoriesForPii(
   rules: RedactionRule[] = DEFAULT_RULES,
 ): DirectoryPiiScanSummary {
   const files: string[] = [];
+  const missingDirs: string[] = [];
+  const emptyDirs: string[] = [];
+  const perDirScannedFiles: Record<string, number> = {};
+
   for (const dir of dirs) {
-    collectFixtureFiles(dir, files);
+    if (!existsSync(dir)) {
+      missingDirs.push(dir);
+      perDirScannedFiles[dir] = 0;
+      continue;
+    }
+    const dirFiles: string[] = [];
+    collectFixtureFiles(dir, dirFiles);
+    perDirScannedFiles[dir] = dirFiles.length;
+    if (dirFiles.length === 0) {
+      emptyDirs.push(dir);
+    } else {
+      files.push(...dirFiles);
+    }
   }
 
   const filesWithFindings: FilePiiScanResult[] = [];
@@ -1441,5 +1512,8 @@ export function scanFixtureDirectoriesForPii(
     cleanFiles: files.length - filesWithFindings.length,
     filesWithFindings,
     totalFindings,
+    missingDirs,
+    emptyDirs,
+    perDirScannedFiles,
   };
 }

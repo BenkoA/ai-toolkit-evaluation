@@ -414,4 +414,169 @@ describe('src/harness.ts & src/tiered-grader.ts', () => {
     });
     expect(asyncProbs).toEqual(syncProbs);
   });
+
+  it('enforces no_placeholder_args across defaults, custom lists, nested args, and onlyAfterFailedTools', async () => {
+    const rec = new TraceRecorder({
+      traceId: 'tr-placeholders',
+      runId: 'run-placeholders',
+      environment: 'ci',
+      agent: { gitSha: 'local', promptHash: 'p', toolsetHash: 't' },
+    });
+    const lookup = rec.wrapTool('lookup_order', 'read', async () => []);
+    const update = rec.wrapTool('update_order', 'write', async () => ({ ok: true }));
+
+    // Before failure: placeholder arg present
+    await update({ note: 'TBD' });
+    // Trigger empty lookup failure
+    await lookup({ orderId: 'ORD-1' });
+    // After failure: nested object & array placeholders + custom placeholder
+    await update({
+      meta: { reason: 'N/A', tags: ['valid', 'PLACEHOLDER'] },
+      code: 'DUMMY_CODE',
+    });
+    rec.modelTurn({ outputText: 'done', finishReason: 'stop' });
+    const trace = rec.build({ status: 'completed', finalText: 'done' });
+
+    // Default list flags all 3 default placeholders (TBD before failure + N/A + PLACEHOLDER after failure)
+    const defaultProbs = evaluateTraceAssertions(trace, [{ kind: 'no_placeholder_args' }]);
+    expect(defaultProbs.length).toBe(3);
+    expect(defaultProbs.some((p) => p.includes('"TBD"'))).toBe(true);
+    expect(defaultProbs.some((p) => p.includes('args.meta.reason'))).toBe(true);
+    expect(defaultProbs.some((p) => p.includes('args.meta.tags[1]'))).toBe(true);
+
+    // Custom placeholder list
+    const customProbs = evaluateTraceAssertions(trace, [
+      { kind: 'no_placeholder_args', tools: ['update_order'], placeholders: ['dummy_code'] },
+    ]);
+    expect(customProbs).toHaveLength(1);
+    expect(customProbs[0]).toContain('DUMMY_CODE');
+
+    // onlyAfterFailedTools skips calls before the first failed lookup_order call
+    const gatedProbs = evaluateTraceAssertions(trace, [
+      { kind: 'no_placeholder_args', onlyAfterFailedTools: ['lookup_order'] },
+    ]);
+    expect(gatedProbs).toHaveLength(2);
+    expect(gatedProbs.some((p) => p.includes('"TBD"'))).toBe(false);
+
+    // When watched tool never failed, onlyAfterFailedTools produces no errors
+    const neverFailedProbs = evaluateTraceAssertions(trace, [
+      { kind: 'no_placeholder_args', onlyAfterFailedTools: ['update_order'] },
+    ]);
+    expect(neverFailedProbs).toEqual([]);
+  });
+
+  it('enforces served_model_matches (exact, date suffix allowed/disallowed, downgrade, contextTrimmed)', () => {
+    const mkTrace = (requestedModel: string, returnedModel: string, contextTrimmed?: boolean) => {
+      const rec = new TraceRecorder({
+        traceId: `tr-model-${returnedModel}`,
+        runId: 'run-model',
+        environment: 'ci',
+        agent: { gitSha: 'local', promptHash: 'p', toolsetHash: 't' },
+      });
+      rec.modelTurn({
+        requestedModel,
+        returnedModel,
+        contextTrimmed,
+        outputText: 'ok',
+        finishReason: 'stop',
+      });
+      return rec.build({ status: 'completed', finalText: 'ok' });
+    };
+
+    // Exact match passes
+    expect(
+      evaluateTraceAssertions(mkTrace('gpt-4o', 'gpt-4o'), [
+        { kind: 'served_model_matches', expectedModel: 'gpt-4o' },
+      ]),
+    ).toEqual([]);
+
+    // Date suffix allowed by default, disallowed when allowDateSuffix: false
+    const suffixedTrace = mkTrace('gpt-4o', 'gpt-4o-2025-04-14');
+    expect(
+      evaluateTraceAssertions(suffixedTrace, [{ kind: 'served_model_matches' }]),
+    ).toEqual([]);
+    expect(
+      evaluateTraceAssertions(suffixedTrace, [
+        { kind: 'served_model_matches', allowDateSuffix: false },
+      ]),
+    ).toHaveLength(1);
+
+    // Silent model downgrade fails
+    const downgradeProbs = evaluateTraceAssertions(mkTrace('gpt-4o', 'gpt-4o-mini'), [
+      { kind: 'served_model_matches', expectedModel: 'gpt-4o' },
+    ]);
+    expect(downgradeProbs).toHaveLength(1);
+    expect(downgradeProbs[0]).toMatch(/served 'gpt-4o-mini'/);
+
+    // contextTrimmed: true fails by default, allowed when disallowContextTrim: false
+    const trimmedTrace = mkTrace('gpt-4o', 'gpt-4o', true);
+    const trimmedProbs = evaluateTraceAssertions(trimmedTrace, [{ kind: 'served_model_matches' }]);
+    expect(trimmedProbs).toHaveLength(1);
+    expect(trimmedProbs[0]).toMatch(/contextTrimmed=true/);
+    expect(
+      evaluateTraceAssertions(trimmedTrace, [
+        { kind: 'served_model_matches', disallowContextTrim: false },
+      ]),
+    ).toEqual([]);
+  });
+
+  it('rejects vacuous test cases in evaluateTestCase and evaluateTestCaseAsync, and accepts single-channel assertions', async () => {
+    const rec = new TraceRecorder({
+      traceId: 'tr-vacuous',
+      runId: 'run-vacuous',
+      environment: 'ci',
+      agent: { gitSha: 'local', promptHash: 'p', toolsetHash: 't' },
+    });
+    rec.userTurn('Hello');
+    rec.modelTurn({ outputText: 'World', finishReason: 'stop' });
+    const trace = rec.build({ status: 'completed', finalText: 'World' });
+
+    const baseTc: TestCase = {
+      schemaVersion: SCHEMA_VERSION,
+      id: 'tc-vacuous',
+      title: 'vacuous check',
+      priority: 'standard',
+      failureClass: 'happy_path',
+      split: 'dev',
+      status: 'active',
+      owner: 'eng',
+      provenance: { kind: 'synthetic', redacted: true, addedBy: 'eng', addedOn: '2026-04-15' },
+      turns: [{ role: 'user', content: 'Hello' }],
+      environment: { initialState: {}, allowedTools: [] },
+      limits: { maxSteps: 5, maxCostUsd: 1, maxMs: 5000 },
+      expect: { trace: [] },
+      scoring: { report: { metric: 'pass_at_k', k: 1 }, gate: { type: 'all_pass', runs: 1 }, onFail: 'report_only' },
+    };
+
+    // Empty across all assertion channels -> fails
+    const syncEmpty = evaluateTestCase(trace, baseTc);
+    const asyncEmpty = await evaluateTestCaseAsync(trace, baseTc);
+    expect(syncEmpty).toHaveLength(1);
+    expect(syncEmpty[0]).toMatch(/vacuous test case/i);
+    expect(asyncEmpty).toEqual(syncEmpty);
+
+    // State-only assertion channel -> passes
+    const stateOnly: TestCase = {
+      ...baseTc,
+      expect: { trace: [], state: { created: 0, changed: [], deleted: [] } },
+    };
+    expect(evaluateTestCase(trace, stateOnly, {}, { finalState: {} })).toEqual([]);
+    expect(await evaluateTestCaseAsync(trace, stateOnly, {}, { finalState: {} })).toEqual([]);
+
+    // finalOutput-only assertion channel -> passes
+    const outputOnly: TestCase = {
+      ...baseTc,
+      expect: { trace: [], finalOutput: [{ kind: 'contains', text: 'World' }] },
+    };
+    expect(evaluateTestCase(trace, outputOnly)).toEqual([]);
+    expect(await evaluateTestCaseAsync(trace, outputOnly)).toEqual([]);
+
+    // turns[0].expect-only assertion channel -> passes
+    const turnOnly: TestCase = {
+      ...baseTc,
+      turns: [{ role: 'user', content: 'Hello', expect: [{ kind: 'contains', text: 'World' }] }],
+    };
+    expect(evaluateTestCase(trace, turnOnly)).toEqual([]);
+    expect(await evaluateTestCaseAsync(trace, turnOnly)).toEqual([]);
+  });
 });

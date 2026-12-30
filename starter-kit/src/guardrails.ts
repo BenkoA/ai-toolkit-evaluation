@@ -6,6 +6,13 @@
 /* Types                                                               */
 /* ------------------------------------------------------------------ */
 
+export type RequiredLimitKey =
+  | "maxCostUsd"
+  | "maxSteps"
+  | "maxMs"
+  | "maxRetriesPerTool"
+  | "maxIdenticalCalls";
+
 export interface Limits {
   /** Hard dollar cap for one run, checked BEFORE each model call (worst case). */
   maxCostUsd: number;
@@ -17,6 +24,8 @@ export interface Limits {
   maxRetriesPerTool: number;
   /** Max calls to one tool with the same (canonicalised) arguments. */
   maxIdenticalCalls: number;
+  /** Optional stall breaker: max consecutive observations without progress-metric improvement. */
+  maxStepsWithoutProgress?: number;
 }
 
 export type LimitName =
@@ -46,9 +55,11 @@ export interface BudgetReport {
     elapsedMs: number;
     retries: Record<string, number>;
     maxIdenticalCalls: number;
+    stepsWithoutProgress?: number;
+    maxStepsWithoutProgressSeen?: number;
   };
   /** Fraction of each limit used (1.0 = at the limit). */
-  utilisation: Record<keyof Limits, number>;
+  utilisation: Record<RequiredLimitKey, number> & { maxStepsWithoutProgress?: number };
   /** Limits at or above the near-miss threshold, worth alerting on. */
   nearMisses: Array<keyof Limits>;
 }
@@ -70,6 +81,12 @@ export interface BudgetOptions {
   onTrip?: (limit: LimitName, report: BudgetReport) => void;
   /** Utilisation at or above this counts as a near-miss. Default 0.8. */
   nearMissThreshold?: number;
+  /** Direction of improvement for progress-delta stall detection. Default `"increase"`. */
+  progressDirection?: "increase" | "decrease";
+  /** Minimum delta required to count as real progress. Default `0`. */
+  progressMinDelta?: number;
+  /** Optional callback sampled after each completed `modelCall` / `toolCall`. */
+  progressMetric?: () => number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -235,6 +252,9 @@ export class RunBudget {
   private toolCalls = 0;
   private readonly retries = new Map<string, number>();
   private readonly identical = new Map<string, number>();
+  private bestProgress: number | undefined;
+  private stepsWithoutProgress = 0;
+  private maxStepsWithoutProgressSeen = 0;
   private stopped: BudgetExceeded | undefined;
 
   private constructor(limits: Limits, opts: BudgetOptions) {
@@ -328,7 +348,42 @@ export class RunBudget {
     }
     // Catches a bad estimate: the projection passed but the real cost did not.
     if (this.costUsd > this.limits.maxCostUsd) throw this.latch("maxCostUsd");
+    if (this.opts.progressMetric) this.recordProgress(this.opts.progressMetric());
     return out.result;
+  }
+
+  /**
+   * Record an external goal-progress metric to detect "activity without progress"
+   * loops where tool arguments drift slightly each turn.
+   */
+  recordProgress(metric: number): void {
+    if (!Number.isFinite(metric)) return;
+    if (this.bestProgress === undefined) {
+      this.bestProgress = metric;
+      this.stepsWithoutProgress = 0;
+      return;
+    }
+    const direction = this.opts.progressDirection ?? "increase";
+    const minDelta = this.opts.progressMinDelta ?? 0;
+    const improved =
+      direction === "increase"
+        ? metric > this.bestProgress + minDelta
+        : metric < this.bestProgress - minDelta;
+    if (improved) {
+      this.bestProgress = metric;
+      this.stepsWithoutProgress = 0;
+    } else {
+      this.stepsWithoutProgress += 1;
+      if (this.stepsWithoutProgress > this.maxStepsWithoutProgressSeen) {
+        this.maxStepsWithoutProgressSeen = this.stepsWithoutProgress;
+      }
+      if (
+        this.limits.maxStepsWithoutProgress !== undefined &&
+        this.stepsWithoutProgress >= this.limits.maxStepsWithoutProgress
+      ) {
+        throw this.latch("maxStepsWithoutProgress");
+      }
+    }
   }
 
   /* ---------------- tool calls ---------------- */
@@ -351,7 +406,9 @@ export class RunBudget {
     for (;;) {
       this.beforeToolAttempt(tool, args);
       try {
-        return await this.guard(fn(this.controller.signal));
+        const result = await this.guard(fn(this.controller.signal));
+        if (this.opts.progressMetric) this.recordProgress(this.opts.progressMetric());
+        return result;
       } catch (err) {
         if (err instanceof BudgetExceeded) throw err;
         if (options.sideEffect !== "read" || !isRetryable(err)) throw err;
@@ -382,7 +439,7 @@ export class RunBudget {
     const steps = this.modelTurns + this.toolCalls;
     const elapsedMs = this.now() - this.startedAt;
     const worstRetries = Math.max(0, ...this.retries.values());
-    const utilisation: Record<keyof Limits, number> = {
+    const utilisation: Record<RequiredLimitKey, number> & { maxStepsWithoutProgress?: number } = {
       maxCostUsd: this.costUsd / this.limits.maxCostUsd,
       maxSteps: steps / this.limits.maxSteps,
       maxMs: elapsedMs / this.limits.maxMs,
@@ -390,10 +447,13 @@ export class RunBudget {
         ? worstRetries / this.limits.maxRetriesPerTool
         : worstRetries > 0 ? 1 : 0,
       maxIdenticalCalls: maxIdentical / this.limits.maxIdenticalCalls,
+      ...(this.limits.maxStepsWithoutProgress !== undefined
+        ? { maxStepsWithoutProgress: this.maxStepsWithoutProgressSeen / this.limits.maxStepsWithoutProgress }
+        : {}),
     };
     const threshold = this.opts.nearMissThreshold ?? 0.8;
     const nearMisses = (Object.keys(utilisation) as Array<keyof Limits>).filter(
-      (k) => utilisation[k] >= threshold,
+      (k) => (utilisation[k] ?? 0) >= threshold,
     );
     return {
       status: this.stopped ? "stopped" : "ok",
@@ -406,6 +466,12 @@ export class RunBudget {
         elapsedMs,
         retries,
         maxIdenticalCalls: maxIdentical,
+        ...(this.bestProgress !== undefined || this.limits.maxStepsWithoutProgress !== undefined
+          ? {
+              stepsWithoutProgress: this.stepsWithoutProgress,
+              maxStepsWithoutProgressSeen: this.maxStepsWithoutProgressSeen,
+            }
+          : {}),
       },
       utilisation,
       nearMisses,
@@ -466,7 +532,7 @@ export class RunBudget {
 }
 
 function validateLimits(l: Limits): void {
-  const positive: Array<keyof Limits> = [
+  const positive: RequiredLimitKey[] = [
     "maxCostUsd",
     "maxSteps",
     "maxMs",
@@ -485,6 +551,14 @@ function validateLimits(l: Limits): void {
     throw new RangeError(
       "maxIdenticalCalls must be at least maxRetriesPerTool + 1, " +
         "or the identical-call limit trips before the retry budget is used",
+    );
+  }
+  if (
+    l.maxStepsWithoutProgress !== undefined &&
+    (!Number.isInteger(l.maxStepsWithoutProgress) || l.maxStepsWithoutProgress < 1)
+  ) {
+    throw new RangeError(
+      `maxStepsWithoutProgress must be an integer >= 1, got ${l.maxStepsWithoutProgress}`,
     );
   }
 }

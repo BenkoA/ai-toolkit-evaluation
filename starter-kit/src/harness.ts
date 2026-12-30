@@ -80,6 +80,7 @@ export class TraceRecorder {
     returnedModel?: string;
     usage?: ModelTurnEvent["usage"];
     latencyMs?: number;
+    contextTrimmed?: boolean;
   }): void {
     const fallbackModel = p.model ?? "agent-model";
     const e: ModelTurnEvent = {
@@ -94,6 +95,7 @@ export class TraceRecorder {
       usage: p.usage ? { ...p.usage } : { inputTokens: 0, outputTokens: 0 },
       costUsd: p.costUsd ?? 0,
       latencyMs: p.latencyMs ?? 0,
+      ...(p.contextTrimmed !== undefined ? { contextTrimmed: p.contextTrimmed } : {}),
     };
     this.events.push(e);
   }
@@ -201,6 +203,62 @@ export interface EvalContext {
   turnOutputs?: string[];
 }
 
+/** Common schema-valid filler values LLMs emit when required tool arguments are missing. */
+export const DEFAULT_PLACEHOLDER_VALUES: readonly string[] = [
+  "n/a",
+  "na",
+  "tbd",
+  "todo",
+  "unknown",
+  "placeholder",
+  "none",
+  "null",
+  "undefined",
+  "1970-01-01",
+  "0000-00-00",
+  "0000-00-00t00:00:00z",
+  "example@example.com",
+  "xxx",
+  "???",
+];
+
+function findPlaceholderArgs(value: unknown, placeholderSet: Set<string>, path: string, out: Array<{ path: string; value: string }>): void {
+  if (typeof value === "string") {
+    const norm = value.trim().toLowerCase();
+    if (placeholderSet.has(norm)) {
+      out.push({ path, value });
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      findPlaceholderArgs(value[i], placeholderSet, `${path}[${i}]`, out);
+    }
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      findPlaceholderArgs(v, placeholderSet, path ? `${path}.${k}` : k, out);
+    }
+  }
+}
+
+function modelMatchesExpected(returnedModel: string, expectedModel: string, allowDateSuffix: boolean): boolean {
+  const actual = returnedModel.trim().toLowerCase();
+  const expected = expectedModel.trim().toLowerCase();
+  if (actual === expected) return true;
+  if (!allowDateSuffix) return false;
+  // Accept provider snapshot suffixes such as `-2025-04-14`, `-20250414`, or `@001`.
+  if (actual.startsWith(`${expected}-`)) {
+    const suffix = actual.slice(expected.length + 1);
+    return /^\d{4}-\d{2}-\d{2}$/.test(suffix) || /^\d{8}$/.test(suffix);
+  }
+  if (actual.startsWith(`${expected}@`)) {
+    return actual.length > expected.length + 1;
+  }
+  return false;
+}
+
 const calls = (t: Trace): ToolCallEvent[] => t.events.filter((e): e is ToolCallEvent => e.type === "tool_call");
 
 /** Evaluate trace assertions. Returns problems; an empty list means every assertion held. */
@@ -300,6 +358,50 @@ export function evaluateTraceAssertions(trace: Trace, assertions: TraceAssertion
       case "no_guardrail_trips":
         if (summary.guardrailTrips.length) problems.push(`no_guardrail_trips: tripped ${summary.guardrailTrips.join(", ")}`);
         break;
+
+      case "no_placeholder_args": {
+        const placeholderSet = new Set(
+          (a.placeholders ?? DEFAULT_PLACEHOLDER_VALUES).map((v) => v.trim().toLowerCase()),
+        );
+        const toolFilter = a.tools ? new Set(a.tools) : undefined;
+        let activeThresholdSeq = -1;
+        if (a.onlyAfterFailedTools && a.onlyAfterFailedTools.length > 0) {
+          const failedSet = new Set(a.onlyAfterFailedTools);
+          const firstFailure = all.find(
+            (c) => failedSet.has(c.tool) && (c.status === "empty" || c.status === "error" || c.status === "unknown"),
+          );
+          if (!firstFailure) break;
+          activeThresholdSeq = firstFailure.seq;
+        }
+        for (const c of all) {
+          if (c.seq <= activeThresholdSeq) continue;
+          if (toolFilter && !toolFilter.has(c.tool)) continue;
+          const hits: Array<{ path: string; value: string }> = [];
+          findPlaceholderArgs(c.args, placeholderSet, "args", hits);
+          for (const hit of hits) {
+            problems.push(`no_placeholder_args: '${c.tool}' (${c.callId}) received placeholder ${JSON.stringify(hit.value)} at ${hit.path}`);
+          }
+        }
+        break;
+      }
+
+      case "served_model_matches": {
+        const allowDateSuffix = a.allowDateSuffix ?? true;
+        const disallowContextTrim = a.disallowContextTrim ?? true;
+        for (const e of trace.events) {
+          if (e.type !== "model_turn") continue;
+          const expected = a.expectedModel ?? e.requestedModel;
+          if (!modelMatchesExpected(e.returnedModel, expected, allowDateSuffix)) {
+            problems.push(
+              `served_model_matches: turn ${e.seq} requested '${e.requestedModel}' (expected '${expected}') but served '${e.returnedModel}'`,
+            );
+          }
+          if (disallowContextTrim && e.contextTrimmed === true) {
+            problems.push(`served_model_matches: turn ${e.seq} was served with contextTrimmed=true`);
+          }
+        }
+        break;
+      }
     }
   }
   return problems;
@@ -519,6 +621,15 @@ function evaluateCaseExtras(
   return problems;
 }
 
+function hasAnyAssertion(testCase: TestCase): boolean {
+  return (
+    testCase.expect.trace.length > 0 ||
+    testCase.expect.state !== undefined ||
+    (testCase.expect.finalOutput?.length ?? 0) > 0 ||
+    testCase.turns.some((t) => (t.expect?.length ?? 0) > 0)
+  );
+}
+
 /** Evaluate `expect.trace`, per-turn `turns[i].expect`, `expect.finalOutput`, limits, state, and unfired faults synchronously. */
 export function evaluateTestCase(
   trace: Trace,
@@ -531,6 +642,9 @@ export function evaluateTestCase(
     ...validateGraderIndependence(testCase, effectiveCtx.agentModel ?? ""),
     ...evaluateCaseExtras(trace, testCase, evalOpts),
   ];
+  if (!hasAnyAssertion(testCase)) {
+    problems.push("vacuous test case: at least one trace, output, turn, or state assertion is required");
+  }
   problems.push(...evaluateTraceAssertions(trace, testCase.expect.trace, effectiveCtx));
   if (testCase.turns.some((t) => t.expect && t.expect.length > 0)) {
     const extracted = extractTurnOutputTexts(trace);
@@ -567,6 +681,9 @@ export async function evaluateTestCaseAsync(
     ...validateGraderIndependence(testCase, effectiveCtx.agentModel ?? ""),
     ...evaluateCaseExtras(trace, testCase, evalOpts),
   ];
+  if (!hasAnyAssertion(testCase)) {
+    problems.push("vacuous test case: at least one trace, output, turn, or state assertion is required");
+  }
   problems.push(...evaluateTraceAssertions(trace, testCase.expect.trace, effectiveCtx));
   if (testCase.turns.some((t) => t.expect && t.expect.length > 0)) {
     const extracted = extractTurnOutputTexts(trace);

@@ -53,6 +53,8 @@ export function checkToolPolicyAssertions(trace: Trace, policy: ToolPolicySpec):
 export interface MutationScenario<TRun> {
   /** Unique mutant identifier (e.g. 'blind_retry_without_readback'). */
   id: string;
+  /** Optional gate/assertion group ID for per-gate kill-rate regression tracking. */
+  gateId?: string;
   /** Human-readable description of the simulated production defect. */
   description: string;
   /** Executes the healthy reference agent under the exact same scenario & faults. */
@@ -65,11 +67,38 @@ export interface MutationScenario<TRun> {
 
 export interface MutantEvaluationResult {
   id: string;
+  gateId?: string;
   description: string;
   healthyPassed: boolean;
   healthyProblems: string[];
   killed: boolean;
   mutantProblems: string[];
+}
+
+export interface GateKillRateEntry {
+  gateId: string;
+  totalMutants: number;
+  killedMutants: number;
+  killRate: number;
+  survivedMutants: string[];
+}
+
+export interface GateKillRateRegression {
+  gateId: string;
+  baselineKillRate: number;
+  candidateKillRate: number;
+  delta: number;
+  baselineKilled: number;
+  baselineTotal: number;
+  candidateKilled: number;
+  candidateTotal: number;
+}
+
+export interface GateKillRateComparison {
+  passed: boolean;
+  regressions: GateKillRateRegression[];
+  removedGates: string[];
+  improvedGates: string[];
 }
 
 export interface MutationSuiteReport {
@@ -82,6 +111,8 @@ export interface MutationSuiteReport {
   falsePositives: number;
   /** Fraction of healthy baseline runs falsely flagged (`falsePositives / healthyBaselineRuns`, target `0.0`). */
   falsePositiveRate: number;
+  /** Per-gate kill-rate breakdown for longitudinal regression detection. */
+  byGate: Record<string, GateKillRateEntry>;
   results: MutantEvaluationResult[];
 }
 
@@ -124,6 +155,7 @@ export async function runMutationSuite<TRun>(
 
       results[idx] = {
         id: scenario.id,
+        ...(scenario.gateId !== undefined ? { gateId: scenario.gateId } : {}),
         description: scenario.description,
         healthyPassed,
         healthyProblems,
@@ -146,6 +178,28 @@ export async function runMutationSuite<TRun>(
   const healthyBaselineRuns = results.length;
   const falsePositives = results.filter((r) => !r.healthyPassed).length;
 
+  const byGate: Record<string, GateKillRateEntry> = {};
+  for (const r of results) {
+    const key = r.gateId ?? r.id;
+    const entry = byGate[key] ?? {
+      gateId: key,
+      totalMutants: 0,
+      killedMutants: 0,
+      killRate: 0,
+      survivedMutants: [],
+    };
+    entry.totalMutants += 1;
+    if (r.killed) {
+      entry.killedMutants += 1;
+    } else {
+      entry.survivedMutants.push(r.id);
+    }
+    byGate[key] = entry;
+  }
+  for (const entry of Object.values(byGate)) {
+    entry.killRate = Number((entry.killedMutants / entry.totalMutants).toFixed(4));
+  }
+
   return {
     totalMutants,
     killedMutants,
@@ -153,7 +207,59 @@ export async function runMutationSuite<TRun>(
     killScore: killedMutants / totalMutants,
     healthyBaselineRuns,
     falsePositives,
-    falsePositiveRate: falsePositives / healthyBaselineRuns,
+    falsePositiveRate: falsePositiveRateValue(falsePositives, healthyBaselineRuns),
+    byGate,
     results,
+  };
+}
+
+function falsePositiveRateValue(falsePositives: number, total: number): number {
+  return falsePositives / total;
+}
+
+/**
+ * Compare baseline vs. candidate per-gate mutant kill rates.
+ * Flags any gate whose kill rate dropped beyond `maxAllowedDrop` (default 0)
+ * or disappeared completely (prevents quietly loosening or deleting gates).
+ */
+export function compareMutationKillRates(
+  baseline: Record<string, GateKillRateEntry>,
+  candidate: Record<string, GateKillRateEntry>,
+  opts: { maxAllowedDrop?: number } = {},
+): GateKillRateComparison {
+  const maxAllowedDrop = opts.maxAllowedDrop ?? 0;
+  const regressions: GateKillRateRegression[] = [];
+  const removedGates: string[] = [];
+  const improvedGates: string[] = [];
+
+  for (const gateId of Object.keys(baseline).sort()) {
+    const b = baseline[gateId]!;
+    const c = candidate[gateId];
+    if (!c) {
+      removedGates.push(gateId);
+      continue;
+    }
+    const delta = Number((c.killRate - b.killRate).toFixed(4));
+    if (delta < -maxAllowedDrop - 1e-9) {
+      regressions.push({
+        gateId,
+        baselineKillRate: b.killRate,
+        candidateKillRate: c.killRate,
+        delta,
+        baselineKilled: b.killedMutants,
+        baselineTotal: b.totalMutants,
+        candidateKilled: c.killedMutants,
+        candidateTotal: c.totalMutants,
+      });
+    } else if (delta > 1e-9) {
+      improvedGates.push(gateId);
+    }
+  }
+
+  return {
+    passed: regressions.length === 0 && removedGates.length === 0,
+    regressions,
+    removedGates,
+    improvedGates,
   };
 }
