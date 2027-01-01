@@ -8,3 +8,13 @@ export * from '../rag-assertions.js';
 export * from '../mutations.js';
 export * from '../external-mutations.js';
 export * from '../language-detect.js';
+export * from '../trajectory.js';
+export * from '../structured-judge.js';
+export * from '../vitest-matchers.js';
+export * from '../multi-agent.js';
+export * from '../transcript-scanners.js';
+export {
+  evaluateSpanAssertions,
+  type SpanAssertion,
+  type SpanQuery,
+} from '../otel-spantree.js';

@@ -11,6 +11,7 @@
 //      attempt is pooled, so re-running until green cannot launder a failure.
 
 import {
+  binomHalfCdf,
   cohensKappa, // re-exported for judge-reliability checks
   mcnemarExact,
   mean,
@@ -322,4 +323,149 @@ export function adjustedAlpha(attempts: number, alpha = 0.05): number {
 export function gateCommit(attempts: TaskRuns[], target: number, opts: BootstrapOptions = {}) {
   const decision = releaseGate(poolAttempts(attempts), target, opts);
   return { ...decision, attempts: attempts.length, riskIfJudgedSeparately: rerunUntilGreenRisk(attempts.length) };
+}
+
+/* ================================================================== */
+/* Pairwise A/B Evaluation Runner (with swap debiasing)                */
+/* ================================================================== */
+
+export interface PairwiseItem {
+  caseId: string;
+  outputA: string;
+  outputB: string;
+  inputContext?: string;
+}
+
+export interface PairwiseJudgeDecision {
+  winner: "A" | "B" | "tie";
+  rationale?: string;
+}
+
+export type PairwiseJudgeFn = (
+  first: string,
+  second: string,
+  item: PairwiseItem,
+) => Promise<PairwiseJudgeDecision> | PairwiseJudgeDecision;
+
+export interface PairwiseItemOutcome {
+  caseId: string;
+  outcome: "A" | "B" | "tie" | "inconsistent_tie";
+  forwardWinner: "A" | "B" | "tie";
+  reversedWinner?: "A" | "B" | "tie";
+  rationale?: string;
+}
+
+export interface PairwiseComparisonResult {
+  items: PairwiseItemOutcome[];
+  total: number;
+  aWins: number;
+  bWins: number;
+  ties: number;
+  inconsistentTies: number;
+  decisiveCount: number;
+  aWinRate: number;
+  aWinRateCi95: { rate: number; low: number; high: number };
+  positionBiasRate: number;
+  pValue: number;
+  verdict: "A_better" | "B_better" | "tie" | "inconclusive";
+}
+
+function twoSidedBinomialPValue(k: number, n: number): number {
+  if (n <= 0) return 1;
+  const tail = Math.min(k, n - k);
+  return Math.min(1, Math.max(0, 2 * binomHalfCdf(tail, n)));
+}
+
+/**
+ * Runs a head-to-head A/B comparison across `items` with optional `(A, B)` / `(B, A)`
+ * swap debiasing. Inconsistent flips become `"inconsistent_tie"` and are counted in `positionBiasRate`.
+ */
+export async function runPairwiseComparison(
+  items: PairwiseItem[],
+  judge: PairwiseJudgeFn,
+  opts: { swapDebias?: boolean; alpha?: number } = {},
+): Promise<PairwiseComparisonResult> {
+  const swapDebias = opts.swapDebias ?? true;
+  const alpha = opts.alpha ?? 0.05;
+  const outcomes: PairwiseItemOutcome[] = [];
+  let aWins = 0;
+  let bWins = 0;
+  let ties = 0;
+  let inconsistentTies = 0;
+
+  for (const item of items) {
+    const fwd = await judge(item.outputA, item.outputB, item);
+    if (!swapDebias) {
+      if (fwd.winner === "A") aWins += 1;
+      else if (fwd.winner === "B") bWins += 1;
+      else ties += 1;
+      outcomes.push({
+        caseId: item.caseId,
+        outcome: fwd.winner,
+        forwardWinner: fwd.winner,
+        rationale: fwd.rationale,
+      });
+      continue;
+    }
+
+    const revRaw = await judge(item.outputB, item.outputA, item);
+    const revMapped: "A" | "B" | "tie" =
+      revRaw.winner === "A" ? "B" : revRaw.winner === "B" ? "A" : "tie";
+
+    if (fwd.winner === revMapped) {
+      if (fwd.winner === "A") aWins += 1;
+      else if (fwd.winner === "B") bWins += 1;
+      else ties += 1;
+      outcomes.push({
+        caseId: item.caseId,
+        outcome: fwd.winner,
+        forwardWinner: fwd.winner,
+        reversedWinner: revMapped,
+        rationale: fwd.rationale,
+      });
+    } else {
+      inconsistentTies += 1;
+      outcomes.push({
+        caseId: item.caseId,
+        outcome: "inconsistent_tie",
+        forwardWinner: fwd.winner,
+        reversedWinner: revMapped,
+        rationale: `position swap disagreed: forward=${fwd.winner}, reversed=${revMapped}`,
+      });
+    }
+  }
+
+  const total = items.length;
+  const decisiveCount = aWins + bWins;
+  const aWinRate = decisiveCount > 0 ? aWins / decisiveCount : 0.5;
+  const aWinRateCi95 =
+    decisiveCount > 0
+      ? wilson(aWins, decisiveCount)
+      : { rate: 0.5, low: 0, high: 1 };
+  const positionBiasRate = total > 0 ? inconsistentTies / total : 0;
+  const pValue = twoSidedBinomialPValue(aWins, decisiveCount);
+
+  let verdict: PairwiseComparisonResult["verdict"];
+  if (decisiveCount === 0) {
+    verdict = total > 0 ? "tie" : "inconclusive";
+  } else if (pValue < alpha) {
+    verdict = aWins > bWins ? "A_better" : "B_better";
+  } else {
+    verdict = "inconclusive";
+  }
+
+  return {
+    items: outcomes,
+    total,
+    aWins,
+    bWins,
+    ties,
+    inconsistentTies,
+    decisiveCount,
+    aWinRate,
+    aWinRateCi95,
+    positionBiasRate,
+    pValue,
+    verdict,
+  };
 }

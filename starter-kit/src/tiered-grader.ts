@@ -20,6 +20,7 @@ import {
   type RubricOutputAssertion,
 } from './harness.js';
 import { CachedRubricJudge } from './judge.js';
+import { withRetry, type RetryPolicy } from './structured-judge.js';
 import { checkLanguageAssertion } from './language-detect.js';
 import { estimateLlmCostUsd } from './llm-replay.js';
 import { checkToolPolicyAssertions, type ToolPolicySpec } from './mutations.js';
@@ -48,6 +49,7 @@ export interface TieredJudgeVerdict {
   passed: boolean;
   score: number;
   rationale: string;
+  verdictStatus?: 'pass' | 'fail' | 'unknown';
   model?: string;
   cached?: boolean;
   /** True when evaluated by an offline heuristic stub rather than a real LLM judge. */
@@ -91,6 +93,8 @@ export interface TieredGradeResult {
   };
   highestStageReached: TieredStageName;
   escalationFallbackUsed: boolean;
+  /** Rubric IDs where the judge returned `verdictStatus: "unknown"`. */
+  unknownVerdicts: string[];
   judgeMetrics: JudgeCallMetrics;
 }
 
@@ -158,6 +162,10 @@ export interface TieredGradeInput {
   strongJudgeModel?: string;
   /** Inclusive uncertain score band `[low, high]` that triggers escalation from Stage 3 to Stage 4 (default `[0.4, 0.7]`). */
   uncertainBand?: [number, number];
+  /** Policy when a judge emits `verdictStatus: "unknown"`. Default: `"fail"` (backward compatible). */
+  unknownPolicy?: 'fail' | 'warn' | 'escalate';
+  /** Independent retry policy for judge calls (never retries the agent under test). */
+  retryGrader?: RetryPolicy;
   /** Pass threshold used for Stage 4 strong judge (default: `uncertainBand[1]`, i.e. `0.7`). */
   strongPassThreshold?: number;
 }
@@ -470,6 +478,7 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
       stageProblems,
       highestStageReached,
       escalationFallbackUsed: false,
+      unknownVerdicts: [],
       judgeMetrics: {
         totalJudgeCalls: 0,
         cheapJudgeCalls: 0,
@@ -511,6 +520,7 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
       stageProblems,
       highestStageReached,
       escalationFallbackUsed: false,
+      unknownVerdicts: [],
       judgeMetrics: {
         totalJudgeCalls: 0,
         cheapJudgeCalls: 0,
@@ -547,6 +557,9 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
   let judgeCostUsd = 0;
   let judgeSavedCostUsd = 0;
 
+  const unknownPolicy = input.unknownPolicy ?? 'fail';
+  const unknownVerdicts: string[] = [];
+
   const escalatedQueue: Array<{
     assertion: RubricOutputAssertion;
     cheapVerdict: TieredJudgeVerdict;
@@ -579,11 +592,15 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
       continue;
     }
 
-    const cheapVerdict = await invokeJudgeRunner(input.cheapJudge, assertion, finalOutputText, {
-      inputContext,
-      model: cheapModel,
-      threshold: strongThreshold,
-    });
+    const { value: cheapVerdict } = await withRetry(
+      () =>
+        invokeJudgeRunner(input.cheapJudge!, assertion, finalOutputText, {
+          inputContext,
+          model: cheapModel,
+          threshold: strongThreshold,
+        }),
+      input.retryGrader,
+    );
     const isCheapSim = cheapVerdict.simulated === true;
     const cCost = isCheapSim ? 0 : (cheapVerdict.costUsd ?? 0);
     const cSaved = isCheapSim ? 0 : (cheapVerdict.savedCostUsd ?? 0);
@@ -593,6 +610,19 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
       cheapJudgeCalls += 1;
       judgeCostUsd += cCost;
       judgeSavedCostUsd += cSaved;
+    }
+
+    if (cheapVerdict.verdictStatus === 'unknown') {
+      unknownVerdicts.push(assertion.id);
+      if (unknownPolicy === 'escalate') {
+        escalatedAssertions += 1;
+        escalatedQueue.push({ assertion, cheapVerdict });
+      } else if (unknownPolicy === 'fail') {
+        stageProblems.cheapJudge.push(
+          `rubric '${assertion.id}' returned unknown verdict: ${cheapVerdict.rationale}`,
+        );
+      }
+      continue;
     }
 
     if (cheapVerdict.score < bandLow) {
@@ -641,15 +671,14 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
           continue;
         }
 
-        const strongVerdict = await invokeJudgeRunner(
-          input.strongJudge,
-          assertion,
-          finalOutputText,
-          {
-            inputContext,
-            model: strongModel,
-            threshold: strongThreshold,
-          },
+        const { value: strongVerdict } = await withRetry(
+          () =>
+            invokeJudgeRunner(input.strongJudge!, assertion, finalOutputText, {
+              inputContext,
+              model: strongModel,
+              threshold: strongThreshold,
+            }),
+          input.retryGrader,
         );
         const isStrongSim = strongVerdict.simulated === true;
         if (isStrongSim) {
@@ -658,6 +687,16 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
           strongJudgeCalls += 1;
           judgeCostUsd += strongVerdict.costUsd ?? 0;
           judgeSavedCostUsd += strongVerdict.savedCostUsd ?? 0;
+        }
+
+        if (strongVerdict.verdictStatus === 'unknown') {
+          if (!unknownVerdicts.includes(assertion.id)) unknownVerdicts.push(assertion.id);
+          if (unknownPolicy === 'fail') {
+            stageProblems.strongJudge.push(
+              `rubric '${assertion.id}' returned unknown verdict (strong judge): ${strongVerdict.rationale}`,
+            );
+          }
+          continue;
         }
 
         const strongPassed = strongVerdict.passed && strongVerdict.score >= strongThreshold;
@@ -685,6 +724,7 @@ export async function evaluateTiered(input: TieredGradeInput): Promise<TieredGra
     stageProblems,
     highestStageReached,
     escalationFallbackUsed,
+    unknownVerdicts,
     judgeMetrics: {
       totalJudgeCalls,
       cheapJudgeCalls,

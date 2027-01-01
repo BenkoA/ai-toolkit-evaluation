@@ -7,6 +7,9 @@ export * from '../history-and-budgeting.js';
 export * from '../guardrails.js';
 export * from '../pipeline.js';
 export * from '../qa-labelling-html.js';
+export * from '../transcript-scanners.js';
+export * from '../optimizer.js';
+export * from '../case-generator.js';
 export {
   exportSuiteReportToOtel,
   exportSuiteReportToLangfuse,

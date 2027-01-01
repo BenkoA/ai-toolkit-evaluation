@@ -8,6 +8,7 @@ import {
 } from './history-and-budgeting.js';
 import type { FailureLayer } from './pipeline.js';
 import type { EvalCaseReport, EvalSuiteReport, ReportRenderOptions, TriageLabel } from './report.js';
+import type { Trace } from './schemas.js';
 import { wilson } from './stats.js';
 
 /* ------------------------------------------------------------------ */
@@ -179,13 +180,21 @@ export function renderReportHtml(
         ? `<div style="margin-bottom:4px"><span class="early-tag" title="${escapeHtml(c.failureAttributions[0]?.remediation ?? '')}">layer: ${escapeHtml(c.primaryFailureLayer)}</span></div>`
         : '';
 
+      const traceInspectorHtml = c.sampleTrace
+        ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-size:12px;color:#0f4c81;font-weight:600">Inspect Trace Waterfall &amp; Graph (${c.sampleTrace.events.length} events)</summary><div style="margin-top:6px">${renderTraceWaterfallHtml(c.sampleTrace, { pivotEventSeq: c.pivotEventSeq, title: c.id })}<div style="margin-top:8px">${renderAgentGraphSvg(c.sampleTrace)}</div></div></details>`
+        : '';
+
       const reasonsHtml =
-        c.failureReasons.length === 0 && c.budgetTrips.length === 0 && !c.primaryFailureLayer
+        c.failureReasons.length === 0 && c.budgetTrips.length === 0 && !c.primaryFailureLayer && !c.sampleTrace
           ? '<span class="muted">—</span>'
-          : `${layerBadge}<ul class="reasons-list">${[
-              ...c.budgetTrips.map((t) => `<li>Budget tripped: <code>${escapeHtml(t)}</code></li>`),
-              ...c.failureReasons.map((r) => `<li>${escapeHtml(r)}</li>`),
-            ].join('')}</ul>`;
+          : `${layerBadge}${
+              c.failureReasons.length > 0 || c.budgetTrips.length > 0
+                ? `<ul class="reasons-list">${[
+                    ...c.budgetTrips.map((t) => `<li>Budget tripped: <code>${escapeHtml(t)}</code></li>`),
+                    ...c.failureReasons.map((r) => `<li>${escapeHtml(r)}</li>`),
+                  ].join('')}</ul>`
+                : ''
+            }${traceInspectorHtml}`;
 
       const passKHtml =
         c.passPowerK.unbiased !== null
@@ -1222,4 +1231,165 @@ export function renderHistoryDashboardHtml(
 </body>
 </html>
 `;
+}
+
+/* ------------------------------------------------------------------ */
+/* Per-Trace Waterfall & Agent Call-Graph SVG (Zero-CDN)               */
+/* ------------------------------------------------------------------ */
+
+export interface TraceWaterfallOptions {
+  pivotEventSeq?: number;
+  title?: string;
+}
+
+/**
+ * Renders a self-contained zero-CDN HTML waterfall of every trace event
+ * (user/model/tool/guardrail/handoff) with relative latency bars, fault badges,
+ * and an optional highlighted causal pivot event.
+ */
+export function renderTraceWaterfallHtml(
+  trace: Trace,
+  opts: TraceWaterfallOptions = {},
+): string {
+  const maxLatency = Math.max(
+    1,
+    ...trace.events.map((e) => {
+      if (e.type === 'model_turn') return e.latencyMs;
+      if (e.type === 'tool_call') return e.durationMs;
+      if (e.type === 'handoff') return e.durationMs ?? 0;
+      return 0;
+    }),
+  );
+
+  const rows = trace.events
+    .map((ev) => {
+      const isPivot = opts.pivotEventSeq !== undefined && ev.seq === opts.pivotEventSeq;
+      const rowBg = isPivot ? 'background:#fef2f2;border-left:3px solid #dc2626;' : 'border-left:3px solid transparent;';
+      let label = '';
+      let durMs = 0;
+      let badges = '';
+      let barColor = '#64748b';
+
+      if (ev.type === 'user_turn') {
+        label = `user: ${ev.content.slice(0, 80)}`;
+        barColor = '#0ea5e9';
+      } else if (ev.type === 'model_turn') {
+        durMs = ev.latencyMs;
+        label = `model(${ev.returnedModel}) ${ev.finishReason}`;
+        barColor = ev.finishReason === 'length' || ev.finishReason === 'error' ? '#dc2626' : '#2563eb';
+        const tok = ev.usage.inputTokens + ev.usage.outputTokens + (ev.usage.reasoningTokens ?? 0);
+        badges += ` <span class="early-tag">${tok} tok</span> <span class="early-tag">$${ev.costUsd.toFixed(4)}</span>`;
+        if (ev.ttftMs !== undefined) badges += ` <span class="early-tag">ttft ${Math.round(ev.ttftMs)}ms</span>`;
+        if (ev.agentId) badges += ` <span class="early-tag">@${escapeHtml(ev.agentId)}</span>`;
+        if (ev.contextTrimmed) badges += ` <span class="badge triage-flaky">TRIMMED</span>`;
+      } else if (ev.type === 'tool_call') {
+        durMs = ev.durationMs;
+        label = `tool(${ev.tool}) [${ev.status}]`;
+        barColor = ev.status === 'ok' ? '#16a34a' : ev.status === 'empty' ? '#d97706' : '#dc2626';
+        if (ev.injectedFault) badges += ` <span class="badge priority-blocker">FAULT:${escapeHtml(ev.injectedFault)}</span>`;
+        if (ev.attempt > 1) badges += ` <span class="early-tag">attempt ${ev.attempt}</span>`;
+        if (ev.agentId) badges += ` <span class="early-tag">@${escapeHtml(ev.agentId)}</span>`;
+      } else if (ev.type === 'guardrail') {
+        label = `guardrail(${ev.kind}): ${ev.limit ?? ''} ${ev.detail ?? ''}`;
+        barColor = '#dc2626';
+        badges += ` <span class="badge priority-blocker">${escapeHtml(ev.kind)}</span>`;
+      } else if (ev.type === 'handoff') {
+        durMs = ev.durationMs ?? 0;
+        label = `handoff ${ev.fromAgent} -> ${ev.toAgent} [${ev.status}]`;
+        barColor = ev.status === 'ok' ? '#7c3aed' : '#dc2626';
+      }
+
+      if (isPivot) {
+        badges += ` <span class="badge priority-blocker">CAUSAL PIVOT</span>`;
+      }
+      const widthPct = Math.max(durMs > 0 ? 4 : 0, (durMs / maxLatency) * 100);
+      return `<div style="display:grid;grid-template-columns:46px 1fr 120px 64px;gap:8px;align-items:center;padding:4px 6px;font-size:11.5px;border-bottom:1px solid #e2e8f0;${rowBg}">
+        <span class="mono muted">#${ev.seq}</span>
+        <span><span class="mono">${escapeHtml(label)}</span>${badges}</span>
+        <span style="background:#f1f5f9;height:8px;border-radius:4px;overflow:hidden"><span style="display:block;height:100%;width:${widthPct.toFixed(1)}%;background:${barColor}"></span></span>
+        <span class="mono muted" style="text-align:right">${Math.round(durMs)}ms</span>
+      </div>`;
+    })
+    .join('');
+
+  const heading = opts.title ? `Trace Waterfall — ${escapeHtml(opts.title)}` : `Trace Waterfall (${escapeHtml(trace.traceId)})`;
+  return `<div style="border:1px solid #cbd5e1;border-radius:6px;background:#ffffff;overflow:hidden">
+    <div style="padding:6px 10px;background:#f8fafc;border-bottom:1px solid #cbd5e1;font-size:12px;font-weight:600">${heading}</div>
+    ${rows || '<div style="padding:8px;font-size:12px" class="muted">No events recorded.</div>'}
+  </div>`;
+}
+
+/**
+ * Renders a compact inline SVG call graph of tool calls, repeated-call counts,
+ * error statuses, and multi-agent handoff edges (zero external dependencies).
+ */
+export function renderAgentGraphSvg(trace: Trace): string {
+  const nodes: string[] = [];
+  const counts = new Map<string, number>();
+  const errors = new Set<string>();
+  const edges: Array<{ from: string; to: string; kind: 'seq' | 'error' | 'handoff' }> = [];
+
+  let prevNode: string | undefined;
+  for (const ev of trace.events) {
+    if (ev.type === 'tool_call') {
+      const id = ev.tool;
+      if (!nodes.includes(id)) nodes.push(id);
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+      if (ev.status !== 'ok') errors.add(id);
+      if (prevNode) {
+        edges.push({ from: prevNode, to: id, kind: ev.status !== 'ok' ? 'error' : 'seq' });
+      }
+      prevNode = id;
+    } else if (ev.type === 'handoff') {
+      if (!nodes.includes(ev.fromAgent)) nodes.push(ev.fromAgent);
+      if (!nodes.includes(ev.toAgent)) nodes.push(ev.toAgent);
+      edges.push({ from: ev.fromAgent, to: ev.toAgent, kind: 'handoff' });
+      prevNode = ev.toAgent;
+    }
+  }
+
+  if (nodes.length === 0) {
+    return `<svg viewBox="0 0 260 40" width="260" height="40" role="img" aria-label="Empty agent call graph"><text x="10" y="24" font-size="11" fill="#64748b">No tool or handoff nodes in trace.</text></svg>`;
+  }
+
+  const nodeW = 128;
+  const nodeH = 34;
+  const gap = 36;
+  const width = Math.max(260, nodes.length * (nodeW + gap) + 20);
+  const height = 74;
+  const pos = new Map<string, { x: number; y: number }>();
+  nodes.forEach((n, idx) => {
+    pos.set(n, { x: 14 + idx * (nodeW + gap), y: 20 });
+  });
+
+  const edgeSvg = edges
+    .map((e) => {
+      const a = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (!a || !b) return '';
+      const stroke = e.kind === 'error' ? '#dc2626' : e.kind === 'handoff' ? '#7c3aed' : '#475569';
+      const dash = e.kind === 'handoff' ? ' stroke-dasharray="4 2"' : '';
+      if (e.from === e.to) {
+        return `<path d="M ${a.x + nodeW / 2 - 14} ${a.y} C ${a.x + nodeW / 2 - 20} 2, ${a.x + nodeW / 2 + 20} 2, ${a.x + nodeW / 2 + 14} ${a.y}" fill="none" stroke="${stroke}" stroke-width="1.5"/>`;
+      }
+      const x1 = a.x + nodeW;
+      const x2 = b.x;
+      const y = a.y + nodeH / 2;
+      return `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${stroke}" stroke-width="1.5"${dash}/>`;
+    })
+    .join('');
+
+  const nodeSvg = nodes
+    .map((n) => {
+      const p = pos.get(n)!;
+      const count = counts.get(n) ?? 0;
+      const fill = errors.has(n) ? '#fee2e2' : count > 1 ? '#fef9c3' : '#eff6ff';
+      const stroke = errors.has(n) ? '#dc2626' : count > 1 ? '#ca8a04' : '#2563eb';
+      const label = n.length > 15 ? `${n.slice(0, 14)}…` : n;
+      const badge = count > 0 ? ` ×${count}` : '';
+      return `<g><rect x="${p.x}" y="${p.y}" width="${nodeW}" height="${nodeH}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/><text x="${p.x + nodeW / 2}" y="${p.y + 21}" text-anchor="middle" font-size="11" font-family="ui-monospace,monospace" fill="#0f172a">${escapeHtml(label + badge)}</text></g>`;
+    })
+    .join('');
+
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="Agent tool and handoff call graph" style="max-width:${width}px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px">${edgeSvg}${nodeSvg}</svg>`;
 }

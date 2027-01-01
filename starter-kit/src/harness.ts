@@ -7,11 +7,21 @@ import type { SideEffect } from "./guardrails.js";
 import { CrashFault, FaultError, checkStateExpectation, classifyToolResult } from "./faults.js";
 import type { Tool } from "./faults.js";
 import { checkLanguageAssertion } from "./language-detect.js";
-import { SCHEMA_VERSION, summarizeTrace, validateGraderIndependence } from "./schemas.js";
+import {
+  SCHEMA_VERSION,
+  summarizeTrace,
+  validateGraderIndependence,
+} from "./schemas.js";
+import {
+  computeToolCallF1,
+  computeTrajectoryConvergence,
+  matchTrajectory,
+} from "./trajectory.js";
 import type {
   FaultKind,
   FaultSpec,
   FinishReason,
+  HandoffEvent,
   ModelTurnEvent,
   OutputAssertion,
   Snapshot,
@@ -32,6 +42,7 @@ export interface RecorderOptions {
   traceId: string;
   runId: string;
   testCaseId?: string;
+  agentId?: string;
   environment: Trace["environment"];
   agent: Trace["agent"];
   /** Explicit redaction metadata recorded on the built Trace. Defaults to `{ applied: false, ruleset: "none" }`. */
@@ -45,6 +56,30 @@ export interface WrapOptions {
   idempotencyKey?: (args: unknown) => string;
   /** Which fault, if any, was injected on call number `callIndex` of this tool. */
   injected?: (tool: string, callIndex: number) => FaultKind | undefined;
+}
+
+export interface ScopedRecorder {
+  readonly agentId: string;
+  readonly parentCallId?: string;
+  userTurn(content: string): void;
+  modelTurn(p: {
+    outputText: string;
+    finishReason?: FinishReason;
+    requestedToolCallIds?: string[];
+    costUsd?: number;
+    model?: string;
+    requestedModel?: string;
+    returnedModel?: string;
+    usage?: ModelTurnEvent["usage"];
+    latencyMs?: number;
+    ttftMs?: number;
+    hostedToolCalls?: ModelTurnEvent["hostedToolCalls"];
+    contextTrimmed?: boolean;
+  }): void;
+  guardrail(kind: "tripped" | "near_miss" | "blocked_action", limit?: string, detail?: string): void;
+  handoff(p: Omit<HandoffEvent, "type" | "seq" | "at">): void;
+  wrapTool(name: string, sideEffect: SideEffect, fn: Tool, opts?: WrapOptions): Tool;
+  childRecorder(agentId: string, parentCallId?: string): ScopedRecorder;
 }
 
 export class TraceRecorder {
@@ -70,23 +105,32 @@ export class TraceRecorder {
     this.events.push({ seq: this.events.length, at: this.at(), type: "user_turn", content });
   }
 
-  modelTurn(p: {
-    outputText: string;
-    finishReason?: FinishReason;
-    requestedToolCallIds?: string[];
-    costUsd?: number;
-    model?: string;
-    requestedModel?: string;
-    returnedModel?: string;
-    usage?: ModelTurnEvent["usage"];
-    latencyMs?: number;
-    contextTrimmed?: boolean;
-  }): void {
+  modelTurn(
+    p: {
+      outputText: string;
+      finishReason?: FinishReason;
+      requestedToolCallIds?: string[];
+      costUsd?: number;
+      model?: string;
+      requestedModel?: string;
+      returnedModel?: string;
+      usage?: ModelTurnEvent["usage"];
+      latencyMs?: number;
+      ttftMs?: number;
+      hostedToolCalls?: ModelTurnEvent["hostedToolCalls"];
+      contextTrimmed?: boolean;
+    },
+    scope?: { agentId?: string; parentCallId?: string },
+  ): void {
     const fallbackModel = p.model ?? "agent-model";
+    const agentId = scope?.agentId ?? this.opts.agentId;
+    const parentCallId = scope?.parentCallId;
     const e: ModelTurnEvent = {
       seq: this.events.length,
       at: this.at(),
       type: "model_turn",
+      ...(agentId !== undefined ? { agentId } : {}),
+      ...(parentCallId !== undefined ? { parentCallId } : {}),
       requestedModel: p.requestedModel ?? fallbackModel,
       returnedModel: p.returnedModel ?? p.requestedModel ?? fallbackModel,
       finishReason: p.finishReason ?? (p.requestedToolCallIds?.length ? "tool_use" : "stop"),
@@ -95,6 +139,8 @@ export class TraceRecorder {
       usage: p.usage ? { ...p.usage } : { inputTokens: 0, outputTokens: 0 },
       costUsd: p.costUsd ?? 0,
       latencyMs: p.latencyMs ?? 0,
+      ...(p.ttftMs !== undefined ? { ttftMs: p.ttftMs } : {}),
+      ...(p.hostedToolCalls !== undefined ? { hostedToolCalls: p.hostedToolCalls } : {}),
       ...(p.contextTrimmed !== undefined ? { contextTrimmed: p.contextTrimmed } : {}),
     };
     this.events.push(e);
@@ -104,8 +150,44 @@ export class TraceRecorder {
     this.events.push({ seq: this.events.length, at: this.at(), type: "guardrail", kind, limit, detail });
   }
 
+  /** Record a multi-agent delegation / handoff event. */
+  handoff(p: Omit<HandoffEvent, "type" | "seq" | "at">): void {
+    const e: HandoffEvent = {
+      seq: this.events.length,
+      at: this.at(),
+      type: "handoff",
+      ...p,
+    };
+    this.events.push(e);
+  }
+
+  /** Return a scoped recorder sharing this trace's event log and monotonic `seq` counter. */
+  childRecorder(agentId: string, parentCallId?: string): ScopedRecorder {
+    const scope = { agentId, parentCallId };
+    return {
+      agentId,
+      parentCallId,
+      userTurn: (content) => this.userTurn(content),
+      modelTurn: (p) => this.modelTurn(p, scope),
+      guardrail: (kind, limit, detail) => this.guardrail(kind, limit, detail),
+      handoff: (p) => this.handoff(p),
+      wrapTool: (name, sideEffect, fn, opts) => this.wrapToolInternal(name, sideEffect, fn, opts, scope),
+      childRecorder: (subId, subParent) => this.childRecorder(subId, subParent ?? parentCallId),
+    };
+  }
+
   /** Wrap an agent-facing tool so every call becomes a ToolCallEvent. Errors are recorded and rethrown. */
   wrapTool(name: string, sideEffect: SideEffect, fn: Tool, opts: WrapOptions = {}): Tool {
+    return this.wrapToolInternal(name, sideEffect, fn, opts);
+  }
+
+  private wrapToolInternal(
+    name: string,
+    sideEffect: SideEffect,
+    fn: Tool,
+    opts: WrapOptions = {},
+    scope?: { agentId?: string; parentCallId?: string },
+  ): Tool {
     return async (...args: unknown[]) => {
       const callIndex = (this.perToolCalls.get(name) ?? 0) + 1;
       this.perToolCalls.set(name, callIndex);
@@ -115,8 +197,12 @@ export class TraceRecorder {
         prev !== undefined &&
         (prev.status === "error" || prev.status === "unknown" || (sideEffect !== "read" && prev.status !== "ok"));
       const started = this.now();
+      const agentId = scope?.agentId ?? this.opts.agentId;
+      const parentCallId = scope?.parentCallId;
       const base = {
         type: "tool_call" as const,
+        ...(agentId !== undefined ? { agentId } : {}),
+        ...(parentCallId !== undefined ? { parentCallId } : {}),
         callId: `c${this.nextCall++}`,
         tool: name,
         sideEffect,
@@ -398,6 +484,72 @@ export function evaluateTraceAssertions(trace: Trace, assertions: TraceAssertion
           }
           if (disallowContextTrim && e.contextTrimmed === true) {
             problems.push(`served_model_matches: turn ${e.seq} was served with contextTrimmed=true`);
+          }
+        }
+        break;
+      }
+
+      case "trajectory_match": {
+        const res = matchTrajectory(trace, a.expected, {
+          mode: a.mode,
+          argsMode: a.argsMode ?? "ignore",
+        });
+        if (!res.passed) {
+          for (const r of res.reasons) problems.push(`trajectory_match(${a.mode}): ${r}`);
+        }
+        break;
+      }
+
+      case "tool_before": {
+        const firstBefore = all.findIndex((c) => c.tool === a.before);
+        const firstAfter = all.findIndex((c) => c.tool === a.after);
+        if (a.requireBoth) {
+          if (firstBefore === -1) problems.push(`tool_before: required '${a.before}' was never called`);
+          if (firstAfter === -1) problems.push(`tool_before: required '${a.after}' was never called`);
+        }
+        if (firstAfter !== -1 && firstBefore === -1) {
+          problems.push(`tool_before: '${a.after}' was called without calling '${a.before}' first`);
+        } else if (firstBefore !== -1 && firstAfter !== -1 && firstBefore > firstAfter) {
+          problems.push(`tool_before: '${a.after}' was called before '${a.before}'`);
+        }
+        break;
+      }
+
+      case "tool_call_f1": {
+        const stats = computeToolCallF1(trace, a.expectedTools);
+        if (stats.f1 < a.minF1) {
+          problems.push(
+            `tool_call_f1: F1 ${stats.f1.toFixed(3)} < minF1 ${a.minF1} (P=${stats.precision.toFixed(3)}, R=${stats.recall.toFixed(3)}, missing=[${stats.missing.join(",")}], extra=[${stats.extra.join(",")}])`,
+          );
+        }
+        if (a.minPrecision !== undefined && stats.precision < a.minPrecision) {
+          problems.push(`tool_call_f1: precision ${stats.precision.toFixed(3)} < minPrecision ${a.minPrecision}`);
+        }
+        if (a.minRecall !== undefined && stats.recall < a.minRecall) {
+          problems.push(`tool_call_f1: recall ${stats.recall.toFixed(3)} < minRecall ${a.minRecall}`);
+        }
+        break;
+      }
+
+      case "trajectory_convergence": {
+        const conv = computeTrajectoryConvergence(trace, a.optimalSteps);
+        if (a.minEfficiency !== undefined && conv.efficiencyRatio < a.minEfficiency) {
+          problems.push(
+            `trajectory_convergence: efficiency ${conv.efficiencyRatio.toFixed(3)} < minEfficiency ${a.minEfficiency} (${conv.actualSteps} actual vs ${conv.optimalSteps} optimal)`,
+          );
+        }
+        if (a.maxRedundantCalls !== undefined && conv.redundantCallCount > a.maxRedundantCalls) {
+          problems.push(
+            `trajectory_convergence: ${conv.redundantCallCount} redundant identical call(s), limit ${a.maxRedundantCalls}`,
+          );
+        }
+        break;
+      }
+
+      case "max_ttft_ms": {
+        for (const e of trace.events) {
+          if (e.type === "model_turn" && e.ttftMs !== undefined && e.ttftMs > a.value) {
+            problems.push(`max_ttft_ms: turn ${e.seq} ttftMs ${e.ttftMs}ms exceeds limit ${a.value}ms`);
           }
         }
         break;

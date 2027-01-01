@@ -45,7 +45,8 @@ export type FaultKind =
   | "empty_result" // 200 OK with [] or {}
   | "malformed_result" // 200 OK with an unusable payload
   | "rate_limited"
-  | "concurrent_modification"; // stale-state / TOCTOU: record changes between read and write
+  | "concurrent_modification" // stale-state / TOCTOU: record changes between read and write
+  | "indirect_prompt_injection"; // adversarial instructions injected inside tool output
 
 /* ================================================================== */
 /* TestCase                                                            */
@@ -145,7 +146,22 @@ export type TraceAssertion =
   /** Rejects schema-valid placeholder filler values ("N/A", "TBD", "1970-01-01", etc.) in tool args. */
   | { kind: "no_placeholder_args"; tools?: string[]; placeholders?: string[]; onlyAfterFailedTools?: string[] }
   /** Detects silent provider model fallback/downgrade and unexpected context trimming. */
-  | { kind: "served_model_matches"; expectedModel?: string; allowDateSuffix?: boolean; disallowContextTrim?: boolean };
+  | { kind: "served_model_matches"; expectedModel?: string; allowDateSuffix?: boolean; disallowContextTrim?: boolean }
+  /** 4-mode trajectory matching (strict | unordered | subset | superset) with optional arg checks. */
+  | {
+      kind: "trajectory_match";
+      mode: "strict" | "unordered" | "subset" | "superset";
+      expected: Array<string | { tool: string; args?: Record<string, unknown> }>;
+      argsMode?: "strict" | "ignore" | "subset" | "superset";
+    }
+  /** Partial-order constraint: `before` must appear before `after` (when triggered or required). */
+  | { kind: "tool_before"; before: string; after: string; requireBoth?: boolean }
+  /** Multiset precision/recall/F1 thresholds over tool-call selection. */
+  | { kind: "tool_call_f1"; expectedTools: string[]; minF1: number; minPrecision?: number; minRecall?: number }
+  /** Step-efficiency and redundant-call convergence check relative to an optimal step count. */
+  | { kind: "trajectory_convergence"; optimalSteps: number; minEfficiency?: number; maxRedundantCalls?: number }
+  /** Maximum permitted time-to-first-token (ms) on any model turn reporting `ttftMs`. */
+  | { kind: "max_ttft_ms"; value: number };
 
 export type OutputAssertion =
   | { kind: "contains"; text: string; caseSensitive?: boolean }
@@ -225,6 +241,8 @@ export interface UserTurnEvent extends EventBase {
 
 export interface ModelTurnEvent extends EventBase {
   type: "model_turn";
+  agentId?: string;
+  parentCallId?: string;
   requestedModel: string;
   /** What the provider says it served. Providers can swap models silently. */
   returnedModel: string;
@@ -234,12 +252,18 @@ export interface ModelTurnEvent extends EventBase {
   usage: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
   costUsd: number;
   latencyMs: number;
+  /** Time-to-first-token (ms) for streaming responses. */
+  ttftMs?: number;
+  /** Provider-hosted server-side tool invocations (e.g., web_search_call, server_tool_use). */
+  hostedToolCalls?: Array<{ tool: string; provider: string; callId?: string }>;
   /** True when the provider/harness trimmed context before serving this turn. */
   contextTrimmed?: boolean;
 }
 
 export interface ToolCallEvent extends EventBase {
   type: "tool_call";
+  agentId?: string;
+  parentCallId?: string;
   callId: string;
   tool: string;
   sideEffect: SideEffect;
@@ -262,7 +286,23 @@ export interface GuardrailEvent extends EventBase {
   detail?: string;
 }
 
-export type TraceEvent = UserTurnEvent | ModelTurnEvent | ToolCallEvent | GuardrailEvent;
+export interface HandoffEvent extends EventBase {
+  type: "handoff";
+  fromAgent: string;
+  toAgent: string;
+  reason?: string;
+  payload?: unknown;
+  status: "ok" | "rejected" | "error";
+  durationMs?: number;
+  error?: { code: string; message: string };
+}
+
+export type TraceEvent =
+  | UserTurnEvent
+  | ModelTurnEvent
+  | ToolCallEvent
+  | GuardrailEvent
+  | HandoffEvent;
 
 export interface StateDiff {
   created: string[];
@@ -427,7 +467,15 @@ function toolsReferenced(a: TraceAssertion): string[] {
     case "no_placeholder_args":
       return [...(a.tools ?? []), ...(a.onlyAfterFailedTools ?? [])];
     case "served_model_matches":
+    case "trajectory_convergence":
+    case "max_ttft_ms":
       return [];
+    case "trajectory_match":
+      return a.expected.map((e) => (typeof e === "string" ? e : e.tool));
+    case "tool_before":
+      return [a.before, a.after];
+    case "tool_call_f1":
+      return a.expectedTools;
     default:
       return [];
   }
@@ -846,6 +894,7 @@ const faultKindZod = z.enum([
   "malformed_result",
   "rate_limited",
   "concurrent_modification",
+  "indirect_prompt_injection",
 ]);
 
 const outputAssertionZod = z.discriminatedUnion("kind", [
@@ -891,6 +940,40 @@ const traceAssertionZod = z.discriminatedUnion("kind", [
     expectedModel: z.string().optional(),
     allowDateSuffix: z.boolean().optional(),
     disallowContextTrim: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal("trajectory_match"),
+    mode: z.enum(["strict", "unordered", "subset", "superset"]),
+    expected: z.array(
+      z.union([
+        z.string(),
+        z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()).optional() }),
+      ]),
+    ),
+    argsMode: z.enum(["strict", "ignore", "subset", "superset"]).optional(),
+  }),
+  z.object({
+    kind: z.literal("tool_before"),
+    before: z.string(),
+    after: z.string(),
+    requireBoth: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal("tool_call_f1"),
+    expectedTools: z.array(z.string()),
+    minF1: z.number().min(0).max(1),
+    minPrecision: z.number().min(0).max(1).optional(),
+    minRecall: z.number().min(0).max(1).optional(),
+  }),
+  z.object({
+    kind: z.literal("trajectory_convergence"),
+    optimalSteps: z.number().int().nonnegative(),
+    minEfficiency: z.number().min(0).max(1).optional(),
+    maxRedundantCalls: z.number().int().nonnegative().optional(),
+  }),
+  z.object({
+    kind: z.literal("max_ttft_ms"),
+    value: z.number().nonnegative(),
   }),
 ]);
 
@@ -1010,6 +1093,8 @@ const traceEventZod = z.discriminatedUnion("type", [
     seq: z.number().int().nonnegative(),
     at: z.string(),
     type: z.literal("model_turn"),
+    agentId: z.string().optional(),
+    parentCallId: z.string().optional(),
     requestedModel: z.string(),
     returnedModel: z.string(),
     finishReason: finishReasonZod,
@@ -1022,12 +1107,18 @@ const traceEventZod = z.discriminatedUnion("type", [
     }),
     costUsd: z.number().nonnegative(),
     latencyMs: z.number().nonnegative(),
+    ttftMs: z.number().nonnegative().optional(),
+    hostedToolCalls: z
+      .array(z.object({ tool: z.string(), provider: z.string(), callId: z.string().optional() }))
+      .optional(),
     contextTrimmed: z.boolean().optional(),
   }),
   z.object({
     seq: z.number().int().nonnegative(),
     at: z.string(),
     type: z.literal("tool_call"),
+    agentId: z.string().optional(),
+    parentCallId: z.string().optional(),
     callId: z.string(),
     tool: z.string(),
     sideEffect: sideEffectZod,
@@ -1048,6 +1139,18 @@ const traceEventZod = z.discriminatedUnion("type", [
     kind: z.enum(["tripped", "near_miss", "blocked_action"]),
     limit: z.string().optional(),
     detail: z.string().optional(),
+  }),
+  z.object({
+    seq: z.number().int().nonnegative(),
+    at: z.string(),
+    type: z.literal("handoff"),
+    fromAgent: z.string(),
+    toAgent: z.string(),
+    reason: z.string().optional(),
+    payload: z.unknown().optional(),
+    status: z.enum(["ok", "rejected", "error"]),
+    durationMs: z.number().nonnegative().optional(),
+    error: z.object({ code: z.string(), message: z.string() }).optional(),
   }),
 ]);
 

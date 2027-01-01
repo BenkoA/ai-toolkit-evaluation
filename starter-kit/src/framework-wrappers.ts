@@ -1001,3 +1001,233 @@ export function createLangChainCallbackHandler(
   unfiredFaultsRegistry.set(handler, () => handler.unfiredFaults());
   return handler;
 }
+
+/* ================================================================== */
+/* Additional Framework Adapters (Mastra, Google ADK, Anthropic,       */
+/* LlamaIndex.TS) + Streaming TTFT + Provider-Hosted Tool Detection    */
+/* ================================================================== */
+
+/** Measure time-to-first-token (TTFT) and total duration across any async chunk stream. */
+export async function measureStreamTtft<T>(
+  stream: AsyncIterable<T>,
+  opts: { now?: () => number; onChunk?: (chunk: T) => void } = {},
+): Promise<{ chunks: T[]; ttftMs: number; totalMs: number }> {
+  const now = opts.now ?? Date.now;
+  const started = now();
+  let ttftMs: number | undefined;
+  const chunks: T[] = [];
+  for await (const chunk of stream) {
+    if (ttftMs === undefined) ttftMs = Math.max(0, now() - started);
+    chunks.push(chunk);
+    opts.onChunk?.(chunk);
+  }
+  const totalMs = Math.max(0, now() - started);
+  return { chunks, ttftMs: ttftMs ?? totalMs, totalMs };
+}
+
+export interface DetectedHostedToolCall {
+  tool: string;
+  provider: "openai" | "anthropic" | "gemini";
+  callId?: string;
+}
+
+/**
+ * Detects provider-hosted server-side tool invocations that bypass local tool
+ * execution spans (OpenAI `web_search_call`/`file_search_call`/`code_interpreter_call`,
+ * Anthropic `server_tool_use`, Gemini `groundingMetadata.webSearchQueries`).
+ */
+export function detectHostedToolCalls(rawResponse: unknown): DetectedHostedToolCall[] {
+  const out: DetectedHostedToolCall[] = [];
+  if (!rawResponse || typeof rawResponse !== "object") return out;
+  const obj = rawResponse as Record<string, unknown>;
+
+  // OpenAI Responses API `output[]`
+  if (Array.isArray(obj.output)) {
+    for (const item of obj.output as Array<Record<string, unknown>>) {
+      const t = typeof item?.type === "string" ? item.type : "";
+      if (t === "web_search_call" || t === "file_search_call" || t === "code_interpreter_call") {
+        out.push({
+          tool: t,
+          provider: "openai",
+          ...(typeof item.id === "string" ? { callId: item.id } : {}),
+        });
+      }
+    }
+  }
+
+  // Anthropic Messages API `content[]`
+  if (Array.isArray(obj.content)) {
+    for (const block of obj.content as Array<Record<string, unknown>>) {
+      if (block?.type === "server_tool_use") {
+        out.push({
+          tool: typeof block.name === "string" ? block.name : "server_tool_use",
+          provider: "anthropic",
+          ...(typeof block.id === "string" ? { callId: block.id } : {}),
+        });
+      }
+    }
+  }
+
+  // Gemini `candidates[0].groundingMetadata`
+  if (Array.isArray(obj.candidates)) {
+    const first = obj.candidates[0] as Record<string, unknown> | undefined;
+    const grounding = first?.groundingMetadata as Record<string, unknown> | undefined;
+    if (grounding && Array.isArray(grounding.webSearchQueries) && grounding.webSearchQueries.length > 0) {
+      out.push({ tool: "google_search", provider: "gemini" });
+    }
+  }
+
+  return out;
+}
+
+/** Thin structural wrapper for Mastra agents (`agent.generate(input, opts)`). */
+export function wrapMastraAgent<
+  T extends { generate: (input: unknown, opts?: unknown) => Promise<{ text?: string; model?: string; usage?: { promptTokens?: number; completionTokens?: number } }> },
+>(agent: T, recorder: TraceRecorder, opts?: { model?: string }): T {
+  return {
+    ...agent,
+    async generate(input: unknown, genOpts?: unknown) {
+      recorder.userTurn(typeof input === "string" ? input : JSON.stringify(input));
+      const started = Date.now();
+      const res = await agent.generate(input, genOpts);
+      recorder.modelTurn({
+        outputText: res.text ?? "",
+        requestedModel: opts?.model ?? res.model ?? "mastra-agent",
+        returnedModel: res.model ?? opts?.model ?? "mastra-agent",
+        usage: {
+          inputTokens: res.usage?.promptTokens ?? 0,
+          outputTokens: res.usage?.completionTokens ?? 0,
+        },
+        latencyMs: Math.max(0, Date.now() - started),
+      });
+      return res;
+    },
+  };
+}
+
+/** Structural callback hooks for Google ADK JS agents. */
+export function createGoogleAdkCallbacks(
+  recorder: TraceRecorder,
+  opts?: FrameworkWrapOptions,
+) {
+  let modelStart = 0;
+  let toolStart = 0;
+  return {
+    beforeModelCallback(input?: { contents?: unknown; model?: string }): void {
+      modelStart = Date.now();
+      if (input?.contents !== undefined) {
+        recorder.userTurn(typeof input.contents === "string" ? input.contents : JSON.stringify(input.contents));
+      }
+    },
+    afterModelCallback(output: { text?: string; model?: string; usage?: { inputTokens?: number; outputTokens?: number } }): void {
+      recorder.modelTurn({
+        outputText: output.text ?? "",
+        requestedModel: output.model ?? "gemini",
+        returnedModel: output.model ?? "gemini",
+        usage: {
+          inputTokens: output.usage?.inputTokens ?? 0,
+          outputTokens: output.usage?.outputTokens ?? 0,
+        },
+        latencyMs: modelStart > 0 ? Math.max(0, Date.now() - modelStart) : 0,
+      });
+    },
+    beforeToolCallback(_tool: string, _args?: unknown): void {
+      toolStart = Date.now();
+    },
+    async afterToolCallback(tool: string, args: unknown, result: unknown, error?: unknown): Promise<void> {
+      const sideEffect = resolveSideEffect(tool, opts);
+      const idempotencyKey = resolveIdempotencyKeyFn(tool, sideEffect, opts);
+      const fn = recorder.wrapTool(
+        tool,
+        sideEffect,
+        async () => {
+          if (error !== undefined) throw error instanceof Error ? error : new Error(String(error));
+          return result;
+        },
+        { idempotencyKey },
+      );
+      try {
+        await fn(args);
+      } catch {
+        // Observed in callback
+      }
+      void toolStart;
+    },
+  };
+}
+
+/** Structural hook adapter for Anthropic Agent SDK / Claude Code CLI (`PreToolUse`, `PostToolUse`, `Stop`). */
+export function createAnthropicAgentHooks(recorder: TraceRecorder, opts?: FrameworkWrapOptions) {
+  return {
+    PreToolUse(_event: { tool_name: string; tool_input?: unknown }): void {
+      // Observed on PostToolUse once outcome is known.
+    },
+    async PostToolUse(event: {
+      tool_name: string;
+      tool_input?: unknown;
+      tool_response?: unknown;
+      error?: string;
+    }): Promise<void> {
+      const sideEffect = resolveSideEffect(event.tool_name, opts);
+      const idempotencyKey = resolveIdempotencyKeyFn(event.tool_name, sideEffect, opts);
+      const fn = recorder.wrapTool(
+        event.tool_name,
+        sideEffect,
+        async () => {
+          if (event.error) throw new Error(event.error);
+          return event.tool_response;
+        },
+        { idempotencyKey },
+      );
+      try {
+        await fn(event.tool_input ?? {});
+      } catch {
+        // Observed in hook
+      }
+    },
+    Stop(event: { output_text?: string; model?: string }): void {
+      recorder.modelTurn({
+        outputText: event.output_text ?? "",
+        requestedModel: event.model ?? "claude",
+        returnedModel: event.model ?? "claude",
+      });
+    },
+  };
+}
+
+/** Structural event handler adapter for LlamaIndex.TS callback manager. */
+export function createLlamaIndexEventHandler(recorder: TraceRecorder, opts?: FrameworkWrapOptions) {
+  return {
+    async onEvent(event: {
+      type: "llm-end" | "tool-call" | "agent-end";
+      data?: Record<string, unknown>;
+    }): Promise<void> {
+      if (event.type === "llm-end" || event.type === "agent-end") {
+        recorder.modelTurn({
+          outputText: String(event.data?.text ?? event.data?.response ?? ""),
+          requestedModel: String(event.data?.model ?? "llamaindex-llm"),
+          returnedModel: String(event.data?.model ?? "llamaindex-llm"),
+          latencyMs: Number(event.data?.latencyMs ?? 0),
+        });
+      } else if (event.type === "tool-call") {
+        const name = String(event.data?.tool ?? "unknown_tool");
+        const sideEffect = resolveSideEffect(name, opts);
+        const idempotencyKey = resolveIdempotencyKeyFn(name, sideEffect, opts);
+        const fn = recorder.wrapTool(
+          name,
+          sideEffect,
+          async () => {
+            if (event.data?.error) throw new Error(String(event.data.error));
+            return event.data?.result;
+          },
+          { idempotencyKey },
+        );
+        try {
+          await fn(event.data?.args ?? {});
+        } catch {
+          // Observed
+        }
+      }
+    },
+  };
+}

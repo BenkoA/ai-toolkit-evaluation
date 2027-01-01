@@ -82,3 +82,8 @@ export {
   pushOtelReport,
   pushLangfuseReport,
 } from './adapters.js';
+
+export {
+  registerAgentEvalMatchers,
+  type AgentEvalMatchers,
+} from './vitest-matchers.js';

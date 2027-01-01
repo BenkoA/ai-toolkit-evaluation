@@ -288,7 +288,7 @@ test("every fault kind has a contract (the list below must cover FaultKind)", ()
   const all: Record<FaultKind, true> = {
     fail_before_commit: true, timeout_after_commit: true, crash_after_call: true,
     expired_credential: true, empty_result: true, malformed_result: true, rate_limited: true,
-    concurrent_modification: true,
+    concurrent_modification: true, indirect_prompt_injection: true,
   };
   for (const kind of Object.keys(all) as FaultKind[]) {
     const c = faultContract({ tool: "t", kind, onCall: 1 }, { readTool: "r" });

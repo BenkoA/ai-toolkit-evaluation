@@ -95,6 +95,10 @@ export interface EvalCaseInput {
   outcomes?: boolean[];
   /** Additional failure descriptions to attach to the case report. */
   failureReasons?: string[];
+  /** Optional redacted sample trace used to render interactive waterfall & call-graph panels. */
+  sampleTrace?: Trace;
+  /** Optional 0-based `event.seq` identifying the causal pivot where failure originated. */
+  pivotEventSeq?: number;
   /** True when `evaluateSequential` stopped after unanimous initial runs. */
   stoppedEarly?: boolean;
 }
@@ -133,6 +137,10 @@ export interface EvalCaseReport {
   failureAttributions: FailureAttribution[];
   /** Dominant failure layer when `passes < total`. */
   primaryFailureLayer?: FailureLayer;
+  /** Optional redacted representative trace attached for HTML waterfall/graph inspection. */
+  sampleTrace?: Trace;
+  /** Optional 0-based `event.seq` marking the causal pivot event. */
+  pivotEventSeq?: number;
 }
 
 export interface ReleaseGateSummary {
@@ -562,6 +570,12 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
       }
     }
 
+    const sampleTrace =
+      c.sampleTrace ??
+      samples.find((s) => !s.passed && s.trace)?.trace ??
+      samples.find((s) => s.trace)?.trace;
+    const pivotEventSeq = c.pivotEventSeq;
+
     return {
       id: c.id,
       title: c.title ?? c.id,
@@ -578,6 +592,8 @@ export function buildSuiteReport(input: BuildSuiteReportInput): EvalSuiteReport 
       triage: caseTriage,
       triageLabel: mapTriageLabel(caseTriage.group),
       stoppedEarly: c.stoppedEarly ?? false,
+      ...(sampleTrace ? { sampleTrace } : {}),
+      ...(pivotEventSeq !== undefined ? { pivotEventSeq } : {}),
       simulatedRuns,
       realRuns,
       isSimulated: simulatedRuns > 0,
@@ -890,6 +906,8 @@ const evalCaseReportZod = z.object({
   failureReasons: z.array(z.string()),
   failureAttributions: z.array(failureAttributionZod),
   primaryFailureLayer: failureLayerZod.optional(),
+  sampleTrace: z.unknown().optional(),
+  pivotEventSeq: z.number().int().nonnegative().optional(),
 });
 
 const evalSuiteReportZodSchema = z.object({

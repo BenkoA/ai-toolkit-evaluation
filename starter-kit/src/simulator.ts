@@ -448,3 +448,286 @@ export async function runSimulatedDialogue(
     error: errorMessage,
   };
 }
+
+/* ================================================================== */
+/* Hybrid Scripted + Dynamic Scenario DSL & Conversation Rollback      */
+/* ================================================================== */
+
+export interface ScenarioState {
+  turns: DialogueTurn[];
+  lastAssistantReply?: string;
+  recorder: TraceRecorder;
+  checkpointName?: string;
+}
+
+export type ScenarioStep =
+  | { kind: "user"; message: string | ((state: ScenarioState) => string) }
+  | { kind: "agent" }
+  | { kind: "proceed"; maxTurns: number; persona?: SimulatedUserPersona }
+  | {
+      kind: "assert";
+      label: string;
+      check: (state: ScenarioState) => void | string | string[] | Promise<void | string | string[]>;
+    }
+  | { kind: "checkpoint"; name: string }
+  | { kind: "rollback"; name: string };
+
+export const scenarioStep = {
+  user(message: string | ((state: ScenarioState) => string)): ScenarioStep {
+    return { kind: "user", message };
+  },
+  agent(): ScenarioStep {
+    return { kind: "agent" };
+  },
+  proceed(maxTurns: number, persona?: SimulatedUserPersona): ScenarioStep {
+    return { kind: "proceed", maxTurns, persona };
+  },
+  assert(
+    label: string,
+    check: (state: ScenarioState) => void | string | string[] | Promise<void | string | string[]>,
+  ): ScenarioStep {
+    return { kind: "assert", label, check };
+  },
+  checkpoint(name: string): ScenarioStep {
+    return { kind: "checkpoint", name };
+  },
+  rollbackTo(name: string): ScenarioStep {
+    return { kind: "rollback", name };
+  },
+};
+
+export interface RunScenarioScriptOptions {
+  agent: DialogueAgent;
+  steps: ScenarioStep[];
+  defaultPersona?: SimulatedUserPersona;
+  recorder?: TraceRecorder;
+  budget?: RunBudget;
+  /** Fail fast if agent returns empty/whitespace reply instead of looping (default: true). */
+  failOnEmptyReply?: boolean;
+  /** Circuit breaker: stop if assistant repeats identical text N times (default: 2). */
+  maxIdenticalAssistantReplies?: number;
+  snapshotState?: () => unknown;
+  restoreState?: (snapshot: unknown) => void;
+  traceId?: string;
+  runId?: string;
+  testCaseId?: string;
+  environment?: Trace["environment"];
+  agentMeta?: Trace["agent"];
+  now?: () => number;
+}
+
+export interface ScenarioScriptResult {
+  passed: boolean;
+  trace: Trace;
+  turns: DialogueTurn[];
+  assertionFailures: string[];
+  checkpoints: string[];
+  branches: number;
+  stoppedReason: "completed" | "empty_reply" | "loop_breaker" | "budget_exceeded" | "agent_error";
+}
+
+/**
+ * Runs a hybrid scripted + dynamic multi-turn scenario with inline assertions,
+ * empty-reply/loop circuit breakers, and Petri-style conversation rollback checkpoints.
+ */
+export async function runScenarioScript(opts: RunScenarioScriptOptions): Promise<ScenarioScriptResult> {
+  const recorder =
+    opts.recorder ??
+    new TraceRecorder({
+      traceId: opts.traceId ?? `scenario-${Date.now()}`,
+      runId: opts.runId ?? `run-${Date.now()}`,
+      testCaseId: opts.testCaseId,
+      environment: opts.environment ?? "ci",
+      agent: opts.agentMeta ?? { gitSha: "local", promptHash: "local", toolsetHash: "local" },
+      now: opts.now,
+    });
+
+  const failOnEmpty = opts.failOnEmptyReply ?? true;
+  const maxIdentical = opts.maxIdenticalAssistantReplies ?? 2;
+  const turns: DialogueTurn[] = [];
+  const assertionFailures: string[] = [];
+  const checkpointMap = new Map<string, { turns: DialogueTurn[]; stateSnapshot?: unknown }>();
+  let pendingUserMessage: string | undefined;
+  let stoppedReason: ScenarioScriptResult["stoppedReason"] = "completed";
+  let branches = 0;
+
+  const state = (): ScenarioState => ({
+    turns,
+    lastAssistantReply: turns.length > 0 ? turns[turns.length - 1]?.assistantReply : undefined,
+    recorder,
+  });
+
+  const runAgentTurn = async (userMessage: string): Promise<boolean> => {
+    if (opts.budget?.stoppedBy) {
+      recorder.guardrail("tripped", opts.budget.stoppedBy, "scenario budget exceeded");
+      stoppedReason = "budget_exceeded";
+      return false;
+    }
+    recorder.userTurn(userMessage);
+    let out: DialogueAgentOutput;
+    try {
+      out = await opts.agent({
+        message: userMessage,
+        turnIndex: turns.length,
+        history: turns,
+        recorder,
+      });
+    } catch {
+      stoppedReason = "agent_error";
+      return false;
+    }
+    if (failOnEmpty && out.reply.trim() === "") {
+      assertionFailures.push("agent returned empty reply (circuit breaker triggered)");
+      stoppedReason = "empty_reply";
+      return false;
+    }
+    if (out.recordedModelTurn !== true) {
+      recorder.modelTurn({
+        outputText: out.reply,
+        finishReason: out.finishReason ?? "stop",
+        costUsd: out.costUsd ?? 0,
+        latencyMs: out.latencyMs ?? 0,
+        model: out.model,
+        usage: {
+          inputTokens: out.inputTokens ?? 0,
+          outputTokens: out.outputTokens ?? 0,
+        },
+      });
+    }
+    turns.push({
+      turnIndex: turns.length,
+      userMessage,
+      assistantReply: out.reply,
+      stopReason: out.finishReason,
+    });
+    const norm = out.reply.trim();
+    const identicalCount = turns.filter((t) => t.assistantReply.trim() === norm).length;
+    if (norm.length > 0 && identicalCount >= maxIdentical + 1) {
+      recorder.guardrail("tripped", "maxIdenticalCalls", `identical assistant reply repeated ${identicalCount} times`);
+      stoppedReason = "loop_breaker";
+      return false;
+    }
+    return true;
+  };
+
+  for (const step of opts.steps) {
+    if (stoppedReason !== "completed") break;
+
+    if (step.kind === "user") {
+      pendingUserMessage = typeof step.message === "function" ? step.message(state()) : step.message;
+    } else if (step.kind === "agent") {
+      if (pendingUserMessage === undefined) {
+        assertionFailures.push("scenarioStep.agent() called without a preceding user() message");
+        break;
+      }
+      const msg = pendingUserMessage;
+      pendingUserMessage = undefined;
+      await runAgentTurn(msg);
+    } else if (step.kind === "proceed") {
+      const persona = step.persona ?? opts.defaultPersona;
+      if (!persona) {
+        assertionFailures.push("scenarioStep.proceed() requires a persona or defaultPersona");
+        break;
+      }
+      for (let i = 0; i < step.maxTurns; i++) {
+        const nextMsg = await persona.nextUserMessage({
+          turnIndex: turns.length,
+          history: turns,
+          lastAssistantReply: state().lastAssistantReply,
+        });
+        if (nextMsg === null) break;
+        const ok = await runAgentTurn(nextMsg);
+        if (!ok) break;
+        if (
+          persona.isGoalAchieved?.({
+            turnIndex: turns.length,
+            history: turns,
+            lastAssistantReply: state().lastAssistantReply,
+          })
+        ) {
+          break;
+        }
+      }
+    } else if (step.kind === "assert") {
+      try {
+        const res = await step.check(state());
+        if (typeof res === "string" && res.length > 0) {
+          assertionFailures.push(`[${step.label}] ${res}`);
+        } else if (Array.isArray(res) && res.length > 0) {
+          for (const msg of res) assertionFailures.push(`[${step.label}] ${msg}`);
+        }
+      } catch (err) {
+        assertionFailures.push(`[${step.label}] ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else if (step.kind === "checkpoint") {
+      checkpointMap.set(step.name, {
+        turns: turns.map((t) => ({ ...t })),
+        stateSnapshot: opts.snapshotState?.(),
+      });
+    } else if (step.kind === "rollback") {
+      const snap = checkpointMap.get(step.name);
+      if (!snap) {
+        assertionFailures.push(`rollbackTo('${step.name}'): checkpoint not found`);
+        break;
+      }
+      turns.splice(0, turns.length, ...snap.turns.map((t) => ({ ...t })));
+      if (opts.restoreState && snap.stateSnapshot !== undefined) {
+        opts.restoreState(snap.stateSnapshot);
+      }
+      pendingUserMessage = undefined;
+      branches += 1;
+    }
+  }
+
+  const finalText = turns.length > 0 ? (turns[turns.length - 1]?.assistantReply ?? "") : "";
+  const trace = recorder.build({
+    status:
+      stoppedReason === "completed"
+        ? "completed"
+        : stoppedReason === "agent_error"
+          ? "crashed"
+          : "stopped",
+    stoppedBy: stoppedReason === "completed" ? undefined : stoppedReason,
+    finalText,
+  });
+
+  return {
+    passed: assertionFailures.length === 0 && stoppedReason === "completed",
+    trace,
+    turns,
+    assertionFailures,
+    checkpoints: [...checkpointMap.keys()],
+    branches,
+    stoppedReason,
+  };
+}
+
+export interface PersonaPreset {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface PersonaScenarioCase<TScenario> {
+  id: string;
+  persona: PersonaPreset;
+  scenario: TScenario;
+}
+
+/** Cross-product expansion of personas x scenarios ready for Vitest `it.each(...)`. */
+export function expandPersonaMatrix<TScenario extends { id: string }>(
+  personas: ReadonlyArray<PersonaPreset>,
+  scenarios: ReadonlyArray<TScenario>,
+): Array<PersonaScenarioCase<TScenario>> {
+  const out: Array<PersonaScenarioCase<TScenario>> = [];
+  for (const persona of personas) {
+    for (const scenario of scenarios) {
+      out.push({
+        id: `${persona.id}__${scenario.id}`,
+        persona,
+        scenario,
+      });
+    }
+  }
+  return out;
+}

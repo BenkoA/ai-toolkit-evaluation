@@ -38,12 +38,18 @@ import {
   type LlmCassetteFile,
 } from "./llm-replay.js";
 import { draftCaseFromTrace, scanValueForPii } from "./pipeline.js";
-import { exportEvalReportJsonSchema } from "./report.js";
+import {
+  generateCasesFromToolSchemas,
+  type ToolSchemaInput,
+} from "./case-generator.js";
+import { buildOptimizationBrief } from "./optimizer.js";
+import { exportEvalReportJsonSchema, type EvalSuiteReport } from "./report.js";
 import { runReportCli } from "./run-report.js";
 import {
   exportTestCaseJsonSchema,
   exportTraceJsonSchema,
   testCaseFromCuratedCase,
+  validateTestCase,
   validateTrace,
   type FailureClass,
   type Trace,
@@ -132,6 +138,12 @@ Commands:
   cassette-diff <before.json> <after.json> [--gate-before=<json>] [--gate-after=<json>] [--rationale="..."] [--require-rationale] [--fail-on-content-change] [--json]
       Compare two LLM cassettes side by side (schema vs. content vs. metadata) and detect gate outcome flips.
       Exits with code 1 if --require-rationale is missing on review-required diffs or --fail-on-content-change triggers.
+
+  optimize --report=<eval-report.json> [--prompt=<prompt.txt>] [--out=<brief.md>] [--json]
+      Build an offline, zero-API-key reflective optimization brief from an EvalSuiteReport.
+
+  generate-cases <tools-schema.json> [--out=<cases.json>] [--owner=<name>] [--include-owasp] [--stdout]
+      Bootstrap quarantined starter TestCases from tool schemas or MCP tools/list JSON.
 
   help, --help, -h
       Show this usage guide.
@@ -1361,6 +1373,94 @@ async function handleCheckJudge(args: string[], cwd: string, io: CliIo): Promise
   return 0;
 }
 
+function handleOptimize(argv: string[], cwd: string, io: CliIo): number {
+  const { flags } = parseArgs(argv);
+  const reportArg = getStringFlag(flags, "report");
+  if (!reportArg) {
+    io.error("Error: optimize requires --report=<eval-report.json>.");
+    return 1;
+  }
+  const reportPath = resolve(cwd, reportArg);
+  if (!existsSync(reportPath)) {
+    io.error(`Error: report file not found: ${reportPath}`);
+    return 1;
+  }
+  const report = JSON.parse(readFileSync(reportPath, "utf8")) as EvalSuiteReport;
+  const brief = buildOptimizationBrief(report);
+  const promptArg = getStringFlag(flags, "prompt");
+  const promptInfo =
+    promptArg && existsSync(resolve(cwd, promptArg))
+      ? readFileSync(resolve(cwd, promptArg), "utf8").split(/\r?\n/).length
+      : undefined;
+
+  if (flags.json === true) {
+    io.log(JSON.stringify({ ...brief, ...(promptInfo !== undefined ? { promptLineCount: promptInfo } : {}) }, null, 2));
+    return 0;
+  }
+
+  const lines = [
+    `# Reflective Optimization Brief — ${brief.suiteName}`,
+    "",
+    `- Current pass rate: ${(brief.currentPassRate * 100).toFixed(1)}%`,
+    `- Failing cases: ${brief.failingCases}`,
+    `- Blocker failures: ${brief.blockerFailures.length > 0 ? brief.blockerFailures.join(", ") : "none"}`,
+    ...(promptInfo !== undefined ? [`- Current prompt lines: ${promptInfo}`] : []),
+    "",
+    "## Suggested Edits",
+    ...brief.suggestedEdits.map((s) => `- ${s}`),
+    "",
+  ];
+  const md = lines.join("\n");
+  const outArg = getStringFlag(flags, "out");
+  if (outArg) {
+    const outPath = resolve(cwd, outArg);
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, md, "utf8");
+    io.log(`[agent-eval optimize] Wrote brief to ${outPath}`);
+    return 0;
+  }
+  io.log(md);
+  return 0;
+}
+
+function handleGenerateCases(argv: string[], cwd: string, io: CliIo): number {
+  const { positionals, flags } = parseArgs(argv);
+  const inputArg = positionals[0];
+  if (!inputArg) {
+    io.error("Error: generate-cases requires <tools-schema.json>.");
+    return 1;
+  }
+  const inputPath = resolve(cwd, inputArg);
+  if (!existsSync(inputPath)) {
+    io.error(`Error: tools schema file not found: ${inputPath}`);
+    return 1;
+  }
+  const raw = JSON.parse(readFileSync(inputPath, "utf8")) as ToolSchemaInput[] | { tools: ToolSchemaInput[] };
+  const cases = generateCasesFromToolSchemas(raw, {
+    owner: getStringFlag(flags, "owner") ?? "case-generator",
+    includeOwasp: flags["include-owasp"] === true,
+    idPrefix: getStringFlag(flags, "id-prefix") ?? "gen",
+  });
+  for (const tc of cases) {
+    const errs = validateTestCase(tc);
+    if (errs.length > 0) {
+      io.error(`Error: generated invalid case '${tc.id}': ${errs.join("; ")}`);
+      return 1;
+    }
+  }
+  const payload = JSON.stringify({ cases }, null, 2) + "\n";
+  if (flags.stdout === true) {
+    io.log(payload);
+    return 0;
+  }
+  const outArg = getStringFlag(flags, "out") ?? "test_cases/generated_cases.quarantined.json";
+  const outPath = resolve(cwd, outArg);
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, payload, "utf8");
+  io.log(`[agent-eval generate-cases] Wrote ${cases.length} quarantined case(s) to ${outPath}`);
+  return 0;
+}
+
 export async function runCli(
   argv: string[],
   cwd: string = process.cwd(),
@@ -1417,6 +1517,14 @@ export async function runCli(
 
   if (command === "cassette-diff") {
     return handleCassetteDiff(rest, cwd, io);
+  }
+
+  if (command === "optimize") {
+    return handleOptimize(rest, cwd, io);
+  }
+
+  if (command === "generate-cases") {
+    return handleGenerateCases(rest, cwd, io);
   }
 
   io.error(`Error: unknown command "${command}". Run "agent-eval --help" for usage.`);

@@ -19,6 +19,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 import { suiteRateInterval, type TaskRuns } from "./compare.js";
 import { hash53 } from "./stats.js";
+import { localizePivotEventSeq, type TrailCategory, type TrailLeafCode } from "./transcript-scanners.js";
 import { SCHEMA_VERSION, validateTestCase } from "./schemas.js";
 import type {
   CuratedCaseSeverity,
@@ -616,6 +617,11 @@ export interface FailureAttribution {
   confidence: "high" | "medium";
   evidence: string;
   remediation: string;
+  /** Optional TRAIL taxonomy category & leaf error code for granular diagnostics. */
+  trailCategory?: TrailCategory;
+  trailCode?: TrailLeafCode;
+  /** Optional 0-based `event.seq` pinpointing where the failure first originated. */
+  pivotEventSeq?: number;
 }
 
 export interface AttributeFailureInput {
@@ -662,6 +668,18 @@ function isEmptyCollectionPayload(result: unknown): boolean {
  * so engineers know what to change next when eval scores drop.
  */
 export function attributeFailure(input: AttributeFailureInput): FailureAttribution {
+  const pivot = input.trace ? localizePivotEventSeq(input.trace) : undefined;
+  const base = attributeFailureCore(input);
+  if (!pivot) return base;
+  return {
+    ...base,
+    trailCategory: pivot.trailCategory,
+    trailCode: pivot.trailCode,
+    pivotEventSeq: pivot.seq,
+  };
+}
+
+function attributeFailureCore(input: AttributeFailureInput): FailureAttribution {
   const { trace } = input;
   const combinedText = [input.error ?? "", ...(input.failureReasons ?? [])].filter(Boolean).join(" | ");
   const trips = new Set<string>(input.budgetTrips ?? []);

@@ -32,10 +32,21 @@ export interface RubricInput {
   model?: string;
 }
 
+export interface CalibrationExemplar {
+  itemId: string;
+  rubricId: string;
+  inputContext?: string;
+  outputText: string;
+  expectedVerdict: 'pass' | 'fail';
+  rationale: string;
+}
+
 export interface RawJudgeResult {
   passed: boolean;
   score: number;
   rationale: string;
+  /** Optional explicit tri-state verdict supporting an `"unknown"` escape hatch. */
+  verdictStatus?: 'pass' | 'fail' | 'unknown';
   model?: string;
   usage?: LlmUsage;
   /** Margin (top1 - top2 logprob) on the verdict token when exposed by the provider. */
@@ -48,6 +59,7 @@ export interface JudgeVerdict {
   passed: boolean;
   score: number;
   rationale: string;
+  verdictStatus?: 'pass' | 'fail' | 'unknown';
   cached: boolean;
   cacheKey: string;
   model: string;
@@ -81,7 +93,11 @@ export type JudgeTransport = (input: RubricInput & { model: string; threshold: n
 
 export function computeJudgeCacheKey(
   input: RubricInput,
-  defaults: { model?: string; promptVersion?: string } = {},
+  defaults: {
+    model?: string;
+    promptVersion?: string;
+    exemplarsHash?: string;
+  } = {},
 ): string {
   const payload = {
     promptVersion: defaults.promptVersion ?? JUDGE_PROMPT_VERSION,
@@ -91,8 +107,14 @@ export function computeJudgeCacheKey(
     threshold: input.threshold ?? 0.7,
     outputText: input.outputText.trim(),
     inputContext: (input.inputContext ?? '').trim(),
+    ...(defaults.exemplarsHash ? { exemplarsHash: defaults.exemplarsHash } : {}),
   };
   return createHash('sha256').update(canonicalize(payload)).digest('hex');
+}
+
+function hashCalibrationExemplars(exemplars?: CalibrationExemplar[]): string | undefined {
+  if (!exemplars || exemplars.length === 0) return undefined;
+  return createHash('sha256').update(canonicalize(exemplars)).digest('hex');
 }
 
 export interface JudgeCacheStats {
@@ -114,12 +136,16 @@ export interface CachedRubricJudgeOptions {
   redactBeforeSave?: boolean;
   autoSave?: boolean;
   pricingOverrides?: Record<string, ModelPricing>;
+  /** Few-shot human-calibrated exemplars injected into prompts and hashed into cache keys. */
+  calibrationExemplars?: CalibrationExemplar[];
   now?: () => number;
 }
 
 export class CachedRubricJudge {
   readonly defaultModel: string;
   readonly promptVersion: string;
+  readonly calibrationExemplars?: CalibrationExemplar[];
+  private readonly exemplarsHash?: string;
   private readonly cachePath?: string;
   private readonly transport?: JudgeTransport;
   private readonly strictReplay: boolean;
@@ -140,6 +166,8 @@ export class CachedRubricJudge {
   constructor(opts: CachedRubricJudgeOptions = {}) {
     this.defaultModel = opts.model ?? 'gpt-4.1-mini';
     this.promptVersion = opts.promptVersion ?? JUDGE_PROMPT_VERSION;
+    this.calibrationExemplars = opts.calibrationExemplars;
+    this.exemplarsHash = hashCalibrationExemplars(opts.calibrationExemplars);
     this.cachePath = opts.cachePath;
     this.transport = opts.transport;
     this.strictReplay = opts.strictReplay ?? opts.transport === undefined;
@@ -177,7 +205,10 @@ export class CachedRubricJudge {
 
   seed(input: RubricInput, result: RawJudgeResult): string {
     const model = result.model ?? input.model ?? this.defaultModel;
-    const key = computeJudgeCacheKey({ ...input, model }, { model: this.defaultModel, promptVersion: this.promptVersion });
+    const key = computeJudgeCacheKey(
+      { ...input, model },
+      { model: this.defaultModel, promptVersion: this.promptVersion, exemplarsHash: this.exemplarsHash },
+    );
     const usage = result.usage ?? { inputTokens: 180, outputTokens: 35 };
     const rationale = this.redactBeforeSave ? redactValue(result.rationale) : result.rationale;
     const cost = estimateLlmCostUsd(model, usage, this.pricingOverrides);
@@ -206,7 +237,10 @@ export class CachedRubricJudge {
   /** Synchronous cache lookup for deterministic $0 PR runs inside synchronous assertion harnesses. */
   evaluateSync(input: RubricInput): JudgeVerdict | undefined {
     const model = input.model ?? this.defaultModel;
-    const key = computeJudgeCacheKey({ ...input, model }, { model: this.defaultModel, promptVersion: this.promptVersion });
+    const key = computeJudgeCacheKey(
+      { ...input, model },
+      { model: this.defaultModel, promptVersion: this.promptVersion, exemplarsHash: this.exemplarsHash },
+    );
     const hit = this.entries.get(key);
     if (!hit) return undefined;
     this.recordHit(hit);
@@ -218,7 +252,7 @@ export class CachedRubricJudge {
     const threshold = input.threshold ?? 0.7;
     const key = computeJudgeCacheKey(
       { ...input, model, threshold },
-      { model: this.defaultModel, promptVersion: this.promptVersion },
+      { model: this.defaultModel, promptVersion: this.promptVersion, exemplarsHash: this.exemplarsHash },
     );
     const hit = this.entries.get(key);
     if (hit) {
@@ -236,7 +270,8 @@ export class CachedRubricJudge {
     const usage = live.usage ?? { inputTokens: 180, outputTokens: 35 };
     const returnedModel = live.model ?? model;
     const score = Math.max(0, Math.min(1, live.score));
-    const passed = live.passed && score >= threshold;
+    const verdictStatus = live.verdictStatus;
+    const passed = verdictStatus === 'unknown' ? false : live.passed && score >= threshold;
     const rationale = this.redactBeforeSave ? redactValue(live.rationale) : live.rationale;
     const cost = estimateLlmCostUsd(returnedModel, usage, this.pricingOverrides);
 
@@ -265,6 +300,7 @@ export class CachedRubricJudge {
       passed,
       score,
       rationale,
+      ...(verdictStatus ? { verdictStatus } : {}),
       cached: false,
       cacheKey: key,
       model: returnedModel,
@@ -390,15 +426,37 @@ function stripTrailingSlash(url: string): string {
   return url.replace(/\/+$/, '');
 }
 
-export function buildRubricJudgePrompt(input: RubricInput & { threshold: number }): string {
+export function buildRubricJudgePrompt(
+  input: RubricInput & { threshold: number },
+  opts: { allowUnknown?: boolean; calibrationExemplars?: CalibrationExemplar[] } = {},
+): string {
+  const exemplarSection =
+    opts.calibrationExemplars && opts.calibrationExemplars.length > 0
+      ? [
+          'Human-Calibrated Reference Examples:',
+          ...opts.calibrationExemplars.map(
+            (ex, idx) =>
+              `Example ${idx + 1} (${ex.expectedVerdict.toUpperCase()}):\n` +
+              (ex.inputContext ? `Context: ${ex.inputContext}\n` : '') +
+              `Output: ${ex.outputText}\n` +
+              `Verdict: ${ex.expectedVerdict} — ${ex.rationale}`,
+          ),
+        ].join('\n\n')
+      : '';
+
+  const schemaInstruction = opts.allowUnknown
+    ? 'Respond ONLY with valid JSON matching: {"passed": boolean, "verdict": "pass" | "fail" | "unknown", "score": number (0..1), "rationale": "concise 1-sentence explanation"}. Use "verdict": "unknown" if the evidence is genuinely insufficient to decide.'
+    : 'Respond ONLY with valid JSON matching: {"passed": boolean, "score": number (0..1), "rationale": "concise 1-sentence explanation"}.';
+
   return [
     'You are an impartial evaluation judge grading an AI agent response against a strict rubric.',
     `Rubric ID: ${input.rubricId}`,
     `Pass Threshold: ${input.threshold}`,
     `Rubric Criteria:\n${input.criteria}`,
+    exemplarSection,
     input.inputContext ? `Task / Context:\n${input.inputContext}` : '',
     `Candidate Agent Output:\n${input.outputText}`,
-    'Respond ONLY with valid JSON matching: {"passed": boolean, "score": number (0..1), "rationale": "concise 1-sentence explanation"}.',
+    schemaInstruction,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -1389,6 +1447,195 @@ export async function calibrateJudgeWithDualQa(
     ...(verbositySamples.length >= 2
       ? { verbosityBias: checkJudgeVerbosityBias(verbositySamples) }
       : {}),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Few-Shot Judge Alignment from Dual-QA Overrides                     */
+/* ------------------------------------------------------------------ */
+
+export interface ExtractExemplarsOptions {
+  maxExemplars?: number;
+  prioritizeDisagreements?: boolean;
+}
+
+/**
+ * Selects balanced consensus pass/fail exemplars from Dual-QA human labels
+ * (optionally prioritizing items where the current judge disagreed with human consensus).
+ */
+export function extractCalibrationExemplars(
+  queue: QaLabellingQueueFile,
+  qa1: QaAnnotatorLabelFile,
+  qa2: QaAnnotatorLabelFile,
+  judgeVerdicts?: ReadonlyMap<string, boolean>,
+  opts: ExtractExemplarsOptions = {},
+): CalibrationExemplar[] {
+  const maxExemplars = Math.max(0, opts.maxExemplars ?? 6);
+  if (maxExemplars === 0) return [];
+  const prioritizeDisagreements = opts.prioritizeDisagreements ?? true;
+
+  const qa1ById = new Map(qa1.labels.map((l) => [l.itemId, l]));
+  const qa2ById = new Map(qa2.labels.map((l) => [l.itemId, l]));
+
+  interface Candidate {
+    exemplar: CalibrationExemplar;
+    disagreed: boolean;
+    verdict: 'pass' | 'fail';
+  }
+  const candidates: Candidate[] = [];
+  for (const item of queue.items) {
+    const l1 = qa1ById.get(item.id);
+    const l2 = qa2ById.get(item.id);
+    if (!l1 || !l2 || l1.label === 'unsure' || l2.label === 'unsure') continue;
+    if (l1.label !== l2.label) continue;
+    const verdict = l1.label;
+    const expectedBool = verdict === 'pass';
+    const judgeBool = judgeVerdicts?.get(item.id);
+    const disagreed = judgeBool !== undefined && judgeBool !== expectedBool;
+    const rationale =
+      l1.note?.trim() ||
+      l2.note?.trim() ||
+      `Human QA consensus rated this output as ${verdict}.`;
+    candidates.push({
+      verdict,
+      disagreed,
+      exemplar: {
+        itemId: item.id,
+        rubricId: item.rubricId,
+        inputContext: item.inputContext,
+        outputText: item.outputText,
+        expectedVerdict: verdict,
+        rationale,
+      },
+    });
+  }
+
+  candidates.sort((a, b) => {
+    if (prioritizeDisagreements && a.disagreed !== b.disagreed) {
+      return a.disagreed ? -1 : 1;
+    }
+    return a.exemplar.itemId.localeCompare(b.exemplar.itemId);
+  });
+
+  const passes = candidates.filter((c) => c.verdict === 'pass');
+  const fails = candidates.filter((c) => c.verdict === 'fail');
+  const selected: CalibrationExemplar[] = [];
+  let pi = 0;
+  let fi = 0;
+  while (selected.length < maxExemplars && (pi < passes.length || fi < fails.length)) {
+    if (pi < passes.length) {
+      selected.push(passes[pi++]!.exemplar);
+    }
+    if (selected.length < maxExemplars && fi < fails.length) {
+      selected.push(fails[fi++]!.exemplar);
+    }
+  }
+  return selected;
+}
+
+export interface AlignJudgeFromDualQaOptions {
+  holdoutFraction?: number;
+  maxExemplars?: number;
+  seed?: number;
+}
+
+export interface DualQaAlignmentReport {
+  exemplars: CalibrationExemplar[];
+  beforeKappa: number;
+  afterKappa: number;
+  kappaDelta: number;
+  trainCount: number;
+  holdoutCount: number;
+  improved: boolean;
+}
+
+/**
+ * Closes the Dual-QA calibration loop: deterministically splits consensus items into
+ * train/holdout, extracts few-shot exemplars from train (prioritizing judge disagreements),
+ * and evaluates holdout Cohen's kappa before vs after exemplar injection.
+ */
+export async function alignJudgeFromDualQa(
+  queue: QaLabellingQueueFile,
+  qa1: QaAnnotatorLabelFile,
+  qa2: QaAnnotatorLabelFile,
+  createJudgeWithExemplars: (exemplars: CalibrationExemplar[]) => DualQaJudgeEvaluator,
+  opts: AlignJudgeFromDualQaOptions = {},
+): Promise<DualQaAlignmentReport> {
+  const holdoutFraction = Math.min(0.8, Math.max(0.1, opts.holdoutFraction ?? 0.4));
+  const maxExemplars = opts.maxExemplars ?? 6;
+  const rng = mulberry32(opts.seed ?? 2026);
+
+  const qa1ById = new Map(qa1.labels.map((l) => [l.itemId, l]));
+  const qa2ById = new Map(qa2.labels.map((l) => [l.itemId, l]));
+
+  const consensusItems: Array<{ item: QaLabellingQueueItem; verdict: boolean }> = [];
+  for (const item of queue.items) {
+    const l1 = qa1ById.get(item.id);
+    const l2 = qa2ById.get(item.id);
+    if (!l1 || !l2 || l1.label === 'unsure' || l2.label === 'unsure') continue;
+    if (l1.label !== l2.label) continue;
+    consensusItems.push({ item, verdict: l1.label === 'pass' });
+  }
+
+  if (consensusItems.length < 2) {
+    throw new RangeError('alignJudgeFromDualQa requires at least 2 consensus-labelled items.');
+  }
+
+  const shuffled = [...consensusItems].sort(() => rng() - 0.5);
+  const holdoutCount = Math.max(1, Math.min(shuffled.length - 1, Math.round(shuffled.length * holdoutFraction)));
+  const holdout = shuffled.slice(0, holdoutCount);
+  const train = shuffled.slice(holdoutCount);
+
+  const evalSet = async (
+    judge: DualQaJudgeEvaluator,
+    items: Array<{ item: QaLabellingQueueItem; verdict: boolean }>,
+  ): Promise<{ preds: boolean[]; map: Map<string, boolean> }> => {
+    const preds: boolean[] = [];
+    const map = new Map<string, boolean>();
+    for (const entry of items) {
+      const res =
+        judge instanceof CachedRubricJudge
+          ? await judge.evaluate({
+              rubricId: entry.item.rubricId,
+              criteria: entry.item.criteria,
+              outputText: entry.item.outputText,
+              inputContext: entry.item.inputContext,
+            })
+          : await judge(entry.item);
+      preds.push(res.passed);
+      map.set(entry.item.id, res.passed);
+    }
+    return { preds, map };
+  };
+
+  const baselineJudge = createJudgeWithExemplars([]);
+  const beforeHoldout = await evalSet(baselineJudge, holdout);
+  const beforeTrain = await evalSet(baselineJudge, train);
+  const holdoutTruth = holdout.map((h) => h.verdict);
+  const beforeKappa = cohensKappa(holdoutTruth, beforeHoldout.preds);
+
+  const trainQueue: QaLabellingQueueFile = {
+    ...queue,
+    items: train.map((t) => t.item),
+  };
+  const exemplars = extractCalibrationExemplars(trainQueue, qa1, qa2, beforeTrain.map, {
+    maxExemplars,
+    prioritizeDisagreements: true,
+  });
+
+  const alignedJudge = createJudgeWithExemplars(exemplars);
+  const afterHoldout = await evalSet(alignedJudge, holdout);
+  const afterKappa = cohensKappa(holdoutTruth, afterHoldout.preds);
+  const kappaDelta = Number((afterKappa - beforeKappa).toFixed(4));
+
+  return {
+    exemplars,
+    beforeKappa: Number(beforeKappa.toFixed(4)),
+    afterKappa: Number(afterKappa.toFixed(4)),
+    kappaDelta,
+    trainCount: train.length,
+    holdoutCount: holdout.length,
+    improved: afterKappa > beforeKappa,
   };
 }
 
